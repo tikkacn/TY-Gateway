@@ -1,0 +1,69 @@
+name: Publish signed OEC 1.0.1 Preview
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-oec-preview.yml']
+permissions: {}
+concurrency: oec-1-0-1-preview
+jobs:
+  publish:
+    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main' && github.event.before == 'fa4a3de3d720de543dbe448702f1be31fe0d753a'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    env:
+      REVISION: fa4a3de3d720de543dbe448702f1be31fe0d753a
+      ZIP_HASH: 18da7e11b07c62a65a460b8a10acd8044a7e5da18cf4bf6cdc4f31537a21ee2b
+      # Public detached signature over the exact candidate manifest.
+      SIGNATURE: 'R/9UVxyJKJmlwAopjhgkF/LXLs9Sv7TS7dLrKtDauAhH6P64UIJZcu9dM0g4pWHvxOsam2tM8Ky3TO9cQXKEDA=='
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
+      - name: Verify original candidate and publish the signed prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I - <<'PY'
+          import argparse, base64, json, os, pathlib, runpy, subprocess, tempfile
+          release = runpy.run_path("scripts/publish-oec-pilot.py")
+          args = argparse.Namespace(artifact=17119358897, sha256=os.environ["ZIP_HASH"],
+                                    commit=os.environ["REVISION"])
+          gh = release["GitHub"](os.environ.pop("GH_TOKEN"))
+          with tempfile.TemporaryDirectory() as tmp:
+              d = pathlib.Path(tmp)
+              archive = d / "candidate.zip"
+              gh.download(args, archive)
+              release["unpack"](archive, d, args.sha256, args.commit)
+              manifest = (d / "manifest.json").read_bytes()
+              signature = base64.b64decode(os.environ["SIGNATURE"], validate=True)
+              if len(signature) != 64:
+                  raise SystemExit("Invalid signature length")
+              envelope = {"format_version": 1, "manifest": base64.b64encode(manifest).decode(),
+                          "signature": base64.b64encode(signature).decode()}
+              bundle = d / "release.json"
+              bundle.write_text(json.dumps(envelope, separators=(",", ":")) + "\n")
+              subprocess.run(["go", "run", "./cmd/ty-release-manifest", "verify",
+                              "-bundle", bundle, "-public-key", "keys/ty-release-public.pem",
+                              "-artifact", d / release["OVERLAY"]], check=True)
+              if gh.api("releases/latest")["tag_name"] != "v1.0.0":
+                  raise SystemExit("Stable release moved. Inspect before publication.")
+              if release["digest"](bundle) != "8f1ac6133f655e7aac3bdcfb48ad5bb9cf36f3122ba3793b7f8cf0ba7eb04b9f":
+                  raise SystemExit("Signed release envelope differs from the reviewed copy")
+              gh.publish(d, args.commit)
+              # Download each public asset without credentials and compare it
+              # with the verified local file. No change to either update index.
+              for name in sorted(release["ASSETS"]):
+                  public = d / ("public-" + name)
+                  subprocess.run(["curl", "--proto", "=https", "--proto-redir", "=https",
+                                  "-fsSL", "--max-time", "100", "--retry", "4",
+                                  "--retry-all-errors", "--retry-delay", "4",
+                                  "https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/" + name,
+                                  "-o", public], check=True)
+                  if release["digest"](public) != release["digest"](d / name):
+                      raise SystemExit("Public download mismatch for " + name)
+                  print("Public download verified", name, release["digest"](public))
+          PY
