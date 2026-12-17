@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish only the pinned v1.0.1 Pilot from its original signing host.
+"""Publish only the pinned v1.0.1 Preview from its original signing host.
 
 The private key stays on the host. No executable from the archive is run.
 Requires Python 3.9+, OpenSSL 3, and GitHub Actions read + Contents write.
@@ -22,6 +22,7 @@ import zipfile
 
 REPO = "tikkacn/TY-Gateway"
 TAG = "v1.0.1"
+TITLE = TAG + " Preview"
 OVERLAY = "ty-gateway-oec-overlay.tar.gz"
 FETCH = "ty-release-fetch-linux-arm64"
 PUBLIC = b"""-----BEGIN PUBLIC KEY-----
@@ -119,13 +120,14 @@ class GitHub:
                 and meta["workflow_run"]["head_sha"] == args.commit
                 and meta["digest"] == "sha256:" + args.sha256, "Unexpected GitHub artifact")
         run = self.api("actions/runs/" + str(meta["workflow_run"]["id"]))
-        require(run["head_branch"] == "pilot/v1.0.1" and run["conclusion"] == "success"
+        require(run["head_branch"] == "main" and run["conclusion"] == "success"
                 and run["head_sha"] == args.commit and run["path"] == ".github/workflows/oec-pilot.yml",
                 "An approved, successful Pilot build is required")
         with self.request(path + "/zip") as src, archive.open("xb") as dst:
             shutil.copyfileobj(src, dst)
 
     def publish(self, directory, commit):
+        latest = self.api("releases/latest")["tag_name"]
         tags = self.api("git/matching-refs/tags/" + TAG)
         require(not any(tag["ref"] == "refs/tags/" + TAG for tag in tags), "Tag already exists")
         releases = self.api("releases?per_page=100")
@@ -134,11 +136,11 @@ class GitHub:
             draft = matches[0]
         else:
             draft = self.api("releases", {
-                "tag_name": TAG, "name": TAG + " Pilot", "target_commitish": commit,
+                "tag_name": TAG, "name": TITLE, "target_commitish": commit,
                 "body": "仅供已登记设备试用。支持选择 DAE 版本和离线回退，尚待 OEC 实机转发验证。",
                 "draft": True, "prerelease": True, "make_latest": "false"})
         require(draft["draft"] and draft["prerelease"] and draft["target_commitish"] == commit
-                and draft["tag_name"] == TAG, "Release exists or is a different draft")
+                and draft["tag_name"] == TAG and draft["name"] == TITLE, "Release exists or is a different draft")
         path = f"releases/{draft['id']}"
         expected = {name: "sha256:" + digest(directory / name) for name in ASSETS}
         existing = {a["name"]: a["digest"] for a in draft["assets"]}
@@ -149,13 +151,15 @@ class GitHub:
                 require(json.load(response)["digest"] == expected[name], "Asset upload digest mismatch")
         check = self.api(path)
         require(check["draft"] and check["target_commitish"] == commit and check["tag_name"] == TAG
-                and check["prerelease"] and {a["name"]: a["digest"] for a in check["assets"]} == expected,
+                and check["prerelease"] and check["name"] == TITLE
+                and {a["name"]: a["digest"] for a in check["assets"]} == expected,
                 "Draft failed verification")
         require(not any(t["ref"] == "refs/tags/" + TAG for t in self.api("git/matching-refs/tags/" + TAG)),
                 "Tag appeared during upload. Inspect the draft")
-        result = self.api(path, {"draft": False, "prerelease": True, "make_latest": "false"}, "PATCH")
+        result = self.api(path, {"draft": False, "name": TITLE, "prerelease": True, "make_latest": "false"}, "PATCH")
         require(not result["draft"] and result["prerelease"] and result["tag_name"] == TAG
-                and self.api("git/ref/tags/" + TAG)["object"]["sha"] == commit,
+                and result["name"] == TITLE and self.api("git/ref/tags/" + TAG)["object"]["sha"] == commit
+                and self.api("releases/latest")["tag_name"] == latest,
                 "Check published tag and release state")
         print(result["html_url"])
         print("bootstrap-oec.sh SHA-256", expected["bootstrap-oec.sh"][7:])

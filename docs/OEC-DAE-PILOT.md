@@ -1,10 +1,10 @@
-# OEC 1.0.1 Pilot 管理说明
+# OEC 1.0.1 Preview 管理说明
 
 仅用于已登记的试用设备。正式版 v1.0.0、通道索引、R2 和 Guide 保持原样，已有设备不自动切换 DAE。安装和升级前先确认独立救援 SSH 可实际登录。
 
 ## 发布
 
-GitHub 的 `pilot/v1.0.1` 分支在 ARM64 环境构建候选包。工作流仅有读取权限。构建使用临时密钥检查签名格式，上传的候选压缩包不含任何签名私钥或测试签名。管理员在原签名主机用 Python 3.9+ 和 OpenSSL 3 执行以下命令，三个参数均取自同一次成功的工作流。
+直接从 `main` 在 ARM64 环境构建候选包，无需切换分支。GitHub 显示名称为 `v1.0.1 Preview`，强制勾选 Pre-release 并关闭 Latest。签名清单沿用设备识别的 `pilot` 通道和三段数字版本。工作流仅有读取权限。构建使用临时密钥检查签名格式，上传的候选压缩包不含任何签名私钥或测试签名。管理员在原签名主机用 Python 3.9+ 和 OpenSSL 3 执行以下命令，三个参数均取自同一次成功的工作流。
 
 ```bash
 python3 -I scripts/publish-oec-pilot.py ARTIFACT_ID ZIP_SHA256 COMMIT_SHA
@@ -16,7 +16,7 @@ python3 -I scripts/publish-oec-pilot.py ARTIFACT_ID ZIP_SHA256 COMMIT_SHA
 
 ## 首次预装
 
-正式发布以后取 v1.0.1 的 `bootstrap-oec.sh`，按签名主机输出的 SHA-256 校验脚本。全新 ARM64 Armbian 上只选一条执行。
+预览版发布以后取 v1.0.1 的 `bootstrap-oec.sh`，按签名主机输出的 SHA-256 校验脚本。全新 ARM64 Armbian 上只选一条执行。
 
 ```bash
 sudo bash bootstrap-oec.sh

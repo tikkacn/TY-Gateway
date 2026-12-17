@@ -1,7 +1,12 @@
-name: OEC Pilot checks
+name: OEC 1.0.1 Preview
 on:
   push:
-    branches: [pilot/v1.0.1]
+    branches: [main]
+    paths:
+      - '.github/workflows/oec-pilot.yml'
+      - 'scripts/build-oec-pilot.sh'
+      - 'scripts/publish-oec-pilot.py'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

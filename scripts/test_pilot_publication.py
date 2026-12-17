@@ -30,6 +30,8 @@ class StubGitHub(pilot.GitHub):
             self.writes.append(path)
             if body.get("prerelease") is not True or body.get("make_latest") != "false":
                 raise AssertionError("Release must always be Pilot")
+        if path == "releases/latest":
+            return {"tag_name": "v1.0.0"}
         if path == "git/matching-refs/tags/v1.0.1":
             return self.tags
         if path == "releases?per_page=100":
@@ -114,6 +116,9 @@ class PilotTest(unittest.TestCase):
         self.assertEqual(self.gh.writes, ["releases", "releases/9"])
         self.assertEqual({i["name"] for i in self.gh.release["assets"]}, pilot.ASSETS)
         self.assertFalse(self.gh.release["draft"])
+        self.assertEqual(self.gh.release["name"], "v1.0.1 Preview")
+        self.assertTrue(self.gh.release["prerelease"])
+        self.assertEqual(self.gh.release["make_latest"], "false")
         with self.assertRaises(ValueError):
             self.gh.publish(self.root, COMMIT)
 
@@ -122,6 +127,13 @@ class PilotTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.gh.publish(self.root, COMMIT)
         self.assertTrue(self.gh.release["draft"])
+
+    def test_stable_draft_cannot_be_reused(self):
+        self.gh.release = dict(draft=True, prerelease=False, name="v1.0.1", tag_name=pilot.TAG,
+                               target_commitish=COMMIT)
+        with self.assertRaises(ValueError):
+            self.gh.publish(self.root, COMMIT)
+        self.assertEqual(self.gh.writes, [])
 
     def test_tag_collision_stops_before_creation(self):
         self.gh.tags.append({"ref": "refs/tags/v1.0.1"})
