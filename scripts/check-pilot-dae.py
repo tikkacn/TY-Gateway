@@ -41,15 +41,16 @@ with tempfile.TemporaryDirectory() as scratch:
     (root / "ty-gateway/managed.dae").chmod(0o600)
     env["COMPAT"].touch()
     env["DAE"].touch()
-    # Validate against the geo data retained from a fresh 2.1.3 install.
-    os.environ["DAE_LOCATION_ASSET"] = str(root / "2.1.3/usr/share/dae")
-    for version in ("2.1.3", "2.1.1", "2.1.3"):
-        try:
-            env["switch"](version)
-        except subprocess.CalledProcessError as error:
-            # This fixture has only a static direct config, no customer inputs.
-            print(error.stdout.decode(errors="replace"), file=sys.stderr)
-            raise
-        if env["DAE"].read_bytes() != (root / version / "usr/bin/dae").read_bytes():
-            raise SystemExit("Wrong DAE installed")
-        print(env["run"](env["DAE"], "--version").splitlines()[0])
+    # The switch preserves the geo data of either first-install selection.
+    for first, other in (("2.1.3", "2.1.1"), ("2.1.1", "2.1.3")):
+        os.environ["DAE_LOCATION_ASSET"] = str(root / first / "usr/share/dae")
+        for version in (first, other, first):
+            try:
+                env["switch"](version)
+            except subprocess.CalledProcessError as error:
+                # This fixture has only a static direct config, no customer inputs.
+                print(error.stdout.decode(errors="replace"), file=sys.stderr)
+                raise
+            if env["DAE"].read_bytes() != (root / version / "usr/bin/dae").read_bytes():
+                raise SystemExit("Wrong DAE installed")
+            print(env["run"](env["DAE"], "--version").splitlines()[0])

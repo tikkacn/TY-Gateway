@@ -56,6 +56,17 @@ openssl genpkey -algorithm ED25519 -out "$work/test.pem"
 openssl pkey -in "$work/test.pem" -pubout -out "$work/test.pub"
 "$work/manifest" sign -manifest "$out/manifest.json" -private-key "$work/test.pem" -output "$work/test.json"
 "$work/manifest" verify -bundle "$work/test.json" -public-key "$work/test.pub" -artifact "$artifact"
+# The lightweight OpenSSL signer must produce the exact same envelope as Go.
+python3 - "$work" "$out" <<'SIGN_TEST'
+import pathlib, runpy, shutil, sys
+work, out = map(pathlib.Path, sys.argv[1:])
+shutil.copyfile(out / "manifest.json", work / "manifest.json")
+sign = runpy.run_path("scripts/publish-oec-pilot.py")["sign"]
+sign.__globals__["PUBLIC"] = (work / "test.pub").read_bytes()
+sign(work, work / "test.pem")
+SIGN_TEST
+cmp "$work/release.json" "$work/test.json"
+echo 'OpenSSL and Go signed envelopes match.'
 mkdir -m 700 "$work/cache"
 go run ./cmd/ty-release-fetch stage-local -json -channel pilot -public-key "$work/test.pub" \
   -output-dir "$work/cache" -bundle "$work/test.json" -artifact "$artifact" > "$work/stage.json"
