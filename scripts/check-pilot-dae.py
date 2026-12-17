@@ -1,4 +1,5 @@
 """Validate the actual upstream ARM64 binaries in a disposable workspace."""
+import os
 from pathlib import Path
 import platform
 import runpy
@@ -35,13 +36,20 @@ with tempfile.TemporaryDirectory() as scratch:
     (root / "ty-gateway").mkdir()
     (root / "ty-gateway/managed.dae").write_text(policy + "\n")
     env["CONFIG"].write_text(initial.replace("/etc/dae/", str(root) + "/") + "\n")
+    # Match the bootstrap's private file modes. DAE rejects world-readable policies.
+    env["CONFIG"].chmod(0o600)
+    (root / "ty-gateway/managed.dae").chmod(0o600)
     env["COMPAT"].touch()
     env["DAE"].touch()
     # Validate against the geo data retained from a fresh 2.1.3 install.
-    import os
     os.environ["DAE_LOCATION_ASSET"] = str(root / "2.1.3/usr/share/dae")
     for version in ("2.1.3", "2.1.1", "2.1.3"):
-        env["switch"](version)
+        try:
+            env["switch"](version)
+        except subprocess.CalledProcessError as error:
+            # This fixture has only a static direct config, no customer inputs.
+            print(error.stdout.decode(errors="replace"), file=sys.stderr)
+            raise
         if env["DAE"].read_bytes() != (root / version / "usr/bin/dae").read_bytes():
             raise SystemExit("Wrong DAE installed")
         print(env["run"](env["DAE"], "--version").splitlines()[0])
