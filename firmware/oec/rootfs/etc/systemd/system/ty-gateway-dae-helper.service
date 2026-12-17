@@ -19,7 +19,9 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ReadWritePaths=/etc/dae /run
-ReadOnlyPaths=/usr/bin/dae /usr/bin/systemctl /usr/bin/journalctl
+# ProtectSystem=strict already protects /usr/bin. A file bind mount would
+# keep the old DAE inode visible to this helper after an atomic replacement.
+ReadOnlyPaths=/usr/bin/systemctl /usr/bin/journalctl
 LockPersonality=true
 MemoryDenyWriteExecute=true
 UMask=0077

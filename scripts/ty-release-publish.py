@@ -44,6 +44,7 @@ ALLOWED_FILES = frozenset({
     "overlay-manifest.json", "SHA256SUMS",
     "payload/usr/local/bin/ty-gateway-agent", "payload/usr/local/bin/ty-gateway-local",
     "payload/usr/local/bin/ty-release-fetch", "payload/usr/local/bin/frpc",
+    "payload/usr/local/bin/ty-dae-switch",
     "payload/usr/local/libexec/ty-gateway-update", "payload/usr/local/libexec/ty-gateway-update-service",
     "payload/usr/local/libexec/ty-gateway-dae-helper",
     "payload/usr/local/libexec/ty-gateway-dae-preflight", "payload/usr/local/libexec/ty-gateway-firstboot",

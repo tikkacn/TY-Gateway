@@ -14,6 +14,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import shutil
 import struct
 import subprocess
@@ -99,6 +100,16 @@ def render_bootstrap_template(template, manifest, fetch_hash, public_key, enable
     return template
 
 
+def kit_packages(manifest, legacy, current):
+    if manifest["channel"] == "stable":
+        return [legacy]
+    pins = runpy.run_path(str(ROOT / "firmware/oec/rootfs/usr/local/bin/ty-dae-switch"))["PINS"]
+    if (not current or not current.is_file() or current.is_symlink() or
+            current.name != "dae-linux-arm64-v2.1.3.deb" or sha256_file(current) != pins["2.1.3"]):
+        raise ValueError("Pilot requires the pinned 2.1.3 ARM64 deb via --dae-current")
+    return [legacy, current]
+
+
 def prepare(args):
     for source in (args.bundle, args.artifact, args.public_key, args.fetch, args.verifier, args.dae_package):
         if not source.is_file() or source.is_symlink():
@@ -113,6 +124,7 @@ def prepare(args):
                     "-public-key", str(args.public_key), "-artifact", str(args.artifact)],
                    check=True, stdout=subprocess.DEVNULL)
     manifest = signed_manifest(args.bundle)
+    packages = kit_packages(manifest, args.dae_package, args.dae_current)
     fetch_hash = check_fetch_matches_signed_archive(args.fetch, args.artifact)
     script = render_bootstrap_template(
         TEMPLATE.read_text(encoding="utf-8"), manifest, fetch_hash,
@@ -130,9 +142,10 @@ def prepare(args):
         shutil.copyfile(args.public_key, stage / "release-public.pem")
         shutil.copyfile(args.bundle, stage / "release.json")
         shutil.copyfile(args.artifact, stage / ARTIFACT_NAME)
-        shutil.copyfile(args.dae_package, stage / DAE_NAME)
+        for package in packages:
+            shutil.copyfile(package, stage / package.name)
         sums = []
-        for name in ("bootstrap-oec.sh", FETCH_NAME, "release-public.pem", "release.json", ARTIFACT_NAME, DAE_NAME):
+        for name in ("bootstrap-oec.sh", FETCH_NAME, "release-public.pem", "release.json", ARTIFACT_NAME, *(package.name for package in packages)):
             sums.append(f"{sha256_file(stage / name)}  {name}")
         (stage / "SHA256SUMS").write_text("\n".join(sums) + "\n", encoding="ascii")
         os.chmod(stage / "bootstrap-oec.sh", 0o755)
@@ -151,6 +164,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("bundle", "artifact", "public-key", "fetch", "verifier", "dae-package", "output"):
         parser.add_argument("--" + name, required=True, type=pathlib.Path)
+    parser.add_argument("--dae-current", type=pathlib.Path, help="official DAE 2.1.3 ARM64 deb for Pilot")
     parser.add_argument("--enable-r2-fallback", action="store_true",
                         help="embed TY Gateway R2 fallback URLs for a stable release only")
     prepare(parser.parse_args())

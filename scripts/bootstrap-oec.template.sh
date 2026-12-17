@@ -13,21 +13,21 @@ github_release_url="https://github.com/tikkacn/TY-Gateway/releases/download/v${r
 r2_release_url='@R2_RELEASE_URL@'
 r2_fetch_url='@R2_FETCH_URL@'
 dae_version='2.1.1'
-dae_sha256='e7ecc9600df20163e90b9cab018f522e090996993c971ad0c271fb5b33c3a387'
-dae_url="https://github.com/daeuniverse/dae/releases/download/v${dae_version}/dae-linux-arm64.deb"
-dae_r2_url=''
-if [[ "$channel" == stable && -n "$r2_release_url" ]]; then
-  dae_r2_url="$r2_release_url/dae-linux-arm64-v${dae_version}.deb"
-fi
+if [[ "$channel" == pilot ]]; then dae_version='2.1.3'; fi
+dae_requested=0
 package_dir=''
 prepare_timeout=480
 
 usage() {
-  echo 'usage: bootstrap-oec.sh [--package-dir DIRECTORY] [--prepare-timeout SECONDS]' >&2
+  echo 'usage: bootstrap-oec.sh [--dae-version 2.1.3|2.1.1] [--package-dir DIRECTORY] [--prepare-timeout SECONDS]' >&2
   exit 2
 }
 while (($#)); do
   case "$1" in
+    --dae-version)
+      (($# >= 2 && dae_requested == 0)) || usage
+      [[ "$channel" == pilot && ( "$2" == 2.1.1 || "$2" == 2.1.3 ) ]] || usage
+      dae_version="$2"; dae_requested=1; shift 2 ;;
     --package-dir) (($# >= 2)) || usage; package_dir="$2"; shift 2 ;;
     --prepare-timeout) (($# >= 2)) || usage; prepare_timeout="$2"; shift 2 ;;
     *) usage ;;
@@ -88,6 +88,10 @@ if [[ -e "$bootstrap_state_file" || -L "$bootstrap_state_file" ]]; then
   }
 fi
 if [[ "$bootstrap_state" == complete ]]; then
+  if (( dae_requested )); then
+    echo 'Already installed. Use ty-dae-switch on a prepared Pilot device.' >&2
+    exit 2
+  fi
   [[ -x /usr/local/bin/ty-gateway-agent ]] || {
     echo 'Bootstrap was marked complete but its Agent is missing; use the signed software repair process.' >&2; exit 2;
   }
@@ -198,7 +202,7 @@ printf '%s  %s\n' "$public_key_sha256" "$work_dir/release-public.pem" | sha256su
   echo 'Embedded TY Gateway public key does not match the pinned key.' >&2; exit 2;
 }
 fetch="$work_dir/ty-release-fetch-linux-arm64"
-dae_deb="$work_dir/dae-linux-arm64.deb"
+dae_deb="$work_dir/dae-linux-arm64-v${dae_version}.deb"
 
 download_exact() {
   local primary="$1" backup="$2" target="$3"
@@ -219,7 +223,7 @@ artifact="$work_dir/ty-gateway-oec-overlay.tar.gz"
 if [[ -n "$package_dir" ]]; then
   [[ -d "$package_dir" && ! -L "$package_dir" ]] || { echo 'Invalid local package directory.' >&2; exit 2; }
   package_dir="$(realpath -- "$package_dir")"
-  for name in ty-release-fetch-linux-arm64 release.json ty-gateway-oec-overlay.tar.gz dae-linux-arm64-v2.1.1.deb; do
+  for name in ty-release-fetch-linux-arm64 release.json ty-gateway-oec-overlay.tar.gz; do
     [[ -f "$package_dir/$name" && ! -L "$package_dir/$name" ]] || {
       echo "Local package directory is missing a regular $name file." >&2; exit 2;
     }
@@ -227,7 +231,6 @@ if [[ -n "$package_dir" ]]; then
   cp -- "$package_dir/ty-release-fetch-linux-arm64" "$fetch"
   cp -- "$package_dir/release.json" "$bundle"
   cp -- "$package_dir/ty-gateway-oec-overlay.tar.gz" "$artifact"
-  cp -- "$package_dir/dae-linux-arm64-v2.1.1.deb" "$dae_deb"
 else
   download_exact "$github_release_url/ty-release-fetch-linux-arm64" "$r2_fetch_url" "$fetch"
   download_exact "$github_release_url/release.json" "$r2_release_url/$channel/release.json" "$bundle"
@@ -259,15 +262,40 @@ PY
   echo 'Verified overlay is missing its installer.' >&2; exit 2;
 }
 
-# DAE is bundled from its official release or fetched directly, then pinned by SHA-256.
-# Extract its files without running the upstream post-install script, which may
-# restart a service. The TY Gateway proxy switch remains off after a fresh install.
-if [[ -z "$package_dir" ]]; then
-  download_exact "$dae_url" "$dae_r2_url" "$dae_deb"
+# Pilot: use only the helper from the verified overlay to pin and cache
+# BOTH debs before any DAE installation. Stable retains its existing mirror.
+if [[ "$channel" == pilot ]]; then
+  switcher="$staged/payload/usr/local/bin/ty-dae-switch"
+  [[ -f "$switcher" && ! -L "$switcher" ]] || { echo 'Signed DAE selector missing.' >&2; exit 2; }
+  if [[ -z "$package_dir" ]]; then
+    for v in 2.1.1 2.1.3; do
+      name="dae-linux-arm64-v${v}.deb"
+      echo "Downloading DAE $v for offline recovery..."
+      download_exact "https://github.com/daeuniverse/dae/releases/download/v${v}/dae-linux-arm64.deb" \
+        "$github_release_url/$name" "$work_dir/$name"
+    done
+  fi
+  /usr/bin/python3 -I "$switcher" --cache-from "${package_dir:-$work_dir}"
+  dae_deb="/var/lib/ty-gateway-dae/dae-linux-arm64-v${dae_version}.deb"
+else
+  dae_sha256='e7ecc9600df20163e90b9cab018f522e090996993c971ad0c271fb5b33c3a387'
+  dae_url="https://github.com/daeuniverse/dae/releases/download/v${dae_version}/dae-linux-arm64.deb"
+  dae_r2_url=''
+  if [[ -n "$r2_release_url" ]]; then
+    dae_r2_url="$r2_release_url/dae-linux-arm64-v${dae_version}.deb"
+  fi
+  if [[ -z "$package_dir" ]]; then
+    download_exact "$dae_url" "$dae_r2_url" "$dae_deb"
+  else
+    local_deb="$package_dir/dae-linux-arm64-v2.1.1.deb"
+    [[ -f "$local_deb" && ! -L "$local_deb" ]] || { echo 'Missing DAE package.' >&2; exit 2; }
+    cp -- "$local_deb" "$dae_deb"
+  fi
+  printf '%s  %s\n' "$dae_sha256" "$dae_deb" | sha256sum --check --status || {
+    echo 'Official DAE package hash mismatch; refusing installation.' >&2; exit 2;
+  }
 fi
-printf '%s  %s\n' "$dae_sha256" "$dae_deb" | sha256sum --check --status || {
-  echo 'Official DAE package hash mismatch; refusing installation.' >&2; exit 2;
-}
+# Never run upstream package hooks or enable the proxy during preinstallation.
 [[ "$(dpkg-deb -f "$dae_deb" Architecture)" == arm64 && "$(dpkg-deb -f "$dae_deb" Version)" == "$dae_version" ]] || {
   echo 'Official DAE package metadata did not match the pinned ARM64 release.' >&2; exit 2;
 }

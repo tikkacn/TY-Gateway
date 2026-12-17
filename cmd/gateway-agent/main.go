@@ -30,7 +30,7 @@ import (
 	"tygateway/internal/ruleseed"
 )
 
-const defaultVersion = "1.0.0"
+const defaultVersion = "1.0.1"
 
 const (
 	localProxyFile = "local-proxy.json"

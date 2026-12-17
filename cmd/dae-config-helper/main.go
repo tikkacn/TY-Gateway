@@ -125,6 +125,15 @@ func serveConnection(conn net.Conn) {
 	if !request.ManageSubscription && request.Policy == nil && request.Subscription != nil {
 		request.ManageSubscription = true
 	}
+	// Keep config writes, reloads and probes out of a binary replacement.
+	if request.ServiceAction != "status" {
+		lock, err := lockDAE()
+		if err != nil {
+			writeResponse(conn, applyResponse{Status: "error", ErrorCode: "dae_busy"})
+			return
+		}
+		defer lock.Close()
+	}
 	writeResponse(conn, apply(request))
 }
 
