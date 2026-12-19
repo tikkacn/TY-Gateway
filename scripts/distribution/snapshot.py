@@ -70,7 +70,8 @@ def envelope(raw, channel, version, digest, size):
     return m
 
 
-def one(root, row, fetch):
+def one(root, row, fetch, repo=SOURCE):
+    check(repo in (SOURCE, PUBLIC), "Unknown repository")
     tag = row["tag_name"]
     check(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and not row["draft"], "Bad tag")
     directory = root / tag
@@ -86,7 +87,7 @@ def one(root, row, fetch):
         if fetch and not dst.exists():
             with tempfile.TemporaryDirectory(dir=directory) as scratch:
                 file = Path(scratch) / name
-                download(f"https://github.com/{SOURCE}/releases/download/{tag}/{name}", file, size)
+                download(f"https://github.com/{repo}/releases/download/{tag}/{name}", file, size)
                 verify(file, a["digest"][7:], size)
                 file.rename(dst)
         verify(dst, a["digest"][7:], size)
@@ -99,12 +100,19 @@ def one(root, row, fetch):
     print("Verified", tag, channel, len(assets), "assets, local-kit:", "--package-dir)" in script, flush=True)
 
 
-def snapshot(root, fetch=False):
+def snapshot(root, fetch=False, *, mirror_menu=None):
     root.mkdir(exist_ok=True, parents=True)
     check(not root.is_symlink(), "Unsafe directory")
     rows = LOCK["releases"]
+    repo = SOURCE
+    if mirror_menu is not None:
+        # Only the standalone menu changes. Keep the original backup lock intact.
+        repo = PUBLIC
+        menu_hash = "sha256:" + hashlib.sha256(mirror_menu).hexdigest()
+        rows = [{**r, "assets": [{**a, "size": len(mirror_menu), "digest": menu_hash}
+                                 if a["name"] == MENU else a for a in r["assets"]]} for r in rows]
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(lambda r: one(root, r, fetch), rows))
+        list(pool.map(lambda r: one(root, r, fetch, repo), rows))
     for channel, raw in LOCK["channels"].items():
         m = json.loads(base64.b64decode(json.loads(raw)["manifest"]))
         check(m["channel"] == channel and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", m["version"]),

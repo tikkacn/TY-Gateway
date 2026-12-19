@@ -7,7 +7,7 @@
 在可信的 ARM64 Armbian 交互终端上执行。需要 Python 3、curl 和 sudo。新机直接进入一键向导。已有 TY 的设备打开维护菜单，不会重新安装或切换版本。若使用 root 可省略 sudo。菜单作为单独的 Release 附件分发，未包含在 overlay 签名内。新版校验用到 OpenSSL 3。固定入口会先核对菜单附件摘要，已安装旧菜单的机器也可用此命令更新菜单。安装软件时仍核对安装脚本、项目公钥和签名包。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tikkacn/TY-Gateway/main/scripts/install-oec-menu.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/tikkacn/TY-Gateway-Releases/main/install | sudo bash
 ```
 
 ### 新机一键预装
@@ -25,8 +25,8 @@ curl -fsSL https://raw.githubusercontent.com/tikkacn/TY-Gateway/main/scripts/ins
 也可以下载同一份脚本并手动校验后执行。
 
 ```bash
-curl -fsSL 'https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/ty-oec-menu.sh?v=8f3a95cd5514' -o ty-oec-menu.sh &&
-echo '8f3a95cd551482f75fc24d3d7c9960e9fd63c0453ff9d82bc9e6fc9162e49fb1  ty-oec-menu.sh' | sha256sum -c - &&
+curl -fsSL 'https://github.com/tikkacn/TY-Gateway-Releases/releases/download/v1.0.1/ty-oec-menu.sh' -o ty-oec-menu.sh &&
+echo 'a7053affc127a4d081a242f51e22b51fa6ee494ca4178a432c4f08be69ac6e6a  ty-oec-menu.sh' | sha256sum -c - &&
 sudo bash ty-oec-menu.sh
 ```
 
@@ -45,7 +45,7 @@ sudo bash ty-oec-menu.sh
 | 11 | 升级现有设备。可选最新预览版、最新正式版或指定更高版本，保留设备身份和 DAE 版本。 |
 | 12 / 0 | 设置上海时区 / 退出。 |
 
-TY 预装和升级从 GitHub Releases 查询版本。按 `v主版本.次版本.修订号` 数值从高到低排序，按 GitHub 预发布标记区分通道。跳过草稿、未发布项目，以及缺少安装器、验签工具、清单、安装包或 SHA-256 的条目。拉取失败或验签不通过会停止，不自动换通道。选 11 时只提供更高版本，不支持就地降级或覆盖同号版本。只需切换 DAE 可用 9。
+TY 预装和升级优先读取 R2 目录。缺少对象或出现网络故障时，改用独立的 TY-Gateway-Releases。两者都不需要在设备上填写 GitHub 令牌。历史安装器通过向导获得本地文件，避免其内置网址失效。证书、内容摘要或签名错误会停止操作。按 `v主版本.次版本.修订号` 数值从高到低排序，按 GitHub 预发布标记区分通道。跳过草稿、未发布项目，以及缺少安装器、验签工具、清单、安装包或 SHA-256 的条目。拉取失败或验签不通过会停止，不自动换通道。选 11 时只提供更高版本，不支持就地降级或覆盖同号版本。只需切换 DAE 可用 9。
 
 历史安装包的服务和出厂功能可能不同，交付前请先用 7 检查。每次操作都会显示选中的 TY 版本，确认后才安装。
 
@@ -64,7 +64,17 @@ TY 预装和升级从 GitHub Releases 查询版本。按 `v主版本.次版本.�
 
 参考 [RKDevInfoWriteTool 说明](https://community.t-firefly.com/docs/tools/production-tool/Device-Info-Write-Tool/rkdev-info-write-tool)、[Rockchip 6.1 接口](https://github.com/rockchip-linux/kernel/blob/develop-6.1/include/uapi/misc/rkflash_vendor_storage.h)、[NetworkManager 有线连接配置](https://networkmanager.dev/docs/api/latest/settings-802-3-ethernet.html)。相同内核版本的不同镜像也可能包含不同驱动。OEC 实机交付、客户现场重新认领及网络转发仍需验证。
 
-## 发布
+## 发布与回退
+
+独立仓库 `tikkacn/TY-Gateway-Releases` 只放分发文件。发布标签必须指向该仓库自己的提交。更新器从它的 `release-index` 分支读取已签名的自动更新索引。手动选择 Preview 和更改自动更新索引是两项独立操作，迁移不把 1.0.1 推给现有设备。
+
+1. 迁移工作流 `.github/workflows/oec-r2.yml` 限定为本批 16 个版本。先用 `plan` 从独立仓库匿名下载、比对 68 个附件并验证 16 份签名。通道与安装入口由同一流程核对。该模式不会写入 R2。
+2. 发布人准备仅限 `ty-gateway-releases` 桶的对象读写权限，设置源码仓库的 Actions Secrets `TY_R2_ACCESS_KEY_ID`、`TY_R2_SECRET_ACCESS_KEY`、`TY_R2_ENDPOINT`。不要在设备、公开仓库、日志或聊天中填写凭据。仅在计划通过后从源码仓库 main 手动选择 `publish`。如遇对象冲突，先确认线上内容，不要强制覆盖。
+3. 发布后执行 `verify`，逐一从公开域名下载并比对 72 个对象。先确认旧设备仍可取得签名索引和更新包，再调整源码可见性。自动更新用的 stable 保持 1.0.0。仅当 R2 的 pilot 仍精确匹配已核验的 0.8.2 清单时，允许同步到原 GitHub 索引的 0.8.14。
+4. R2 入口不可用时可直接用本文顶部的独立 GitHub 入口。若 R2 返回校验错误，修复或撤回损坏对象后再试，不要绕过校验。已安装的旧菜单要重新运行一次安装入口。旧签名包内置的后台更新器仍可能引用原仓库，更新菜单不会替换该二进制。要让后台也能使用独立备用源，需部署含新版更新器的后续签名包。
+5. 后续新增版本需要单独更新发布目录及签名索引。请勿把这次迁移脚本当作通用发版脚本，也不要将源码仓库的历史导入分发仓库。
+
+### 历史 Preview 构建记录
 
 后续版本沿用三段数字标签和现有签名格式。发布前核对签名通道与 GitHub 预发布标记一致。新构建的 overlay 在 `source_sha256.bootstrap_template` 中包含安装模板摘要。对未固定摘要的安装脚本，菜单先使用内置项目公钥验证发布清单和软件包，再比对包内验签工具摘要和安装模板摘要。保持该格式时无需逐版更新菜单。历史安装器按已核验摘要识别，其内部继续验签。
 
@@ -82,11 +92,11 @@ python3 -I scripts/publish-oec-pilot.py ARTIFACT_ID ZIP_SHA256 COMMIT_SHA
 
 ## 首次预装
 
-预览版发布以后取 v1.0.1 的 `bootstrap-oec.sh`，按签名主机输出的 SHA-256 校验脚本。全新 ARM64 Armbian 上只选一条执行。
+在全新 ARM64 Armbian 上优先使用一键菜单。手动安装时，先下载独立仓库 v1.0.1 的六个安装文件到同一目录并核对摘要。进入该目录，只选一条执行。
 
 ```bash
-sudo bash bootstrap-oec.sh
-sudo bash bootstrap-oec.sh --dae-version 2.1.1
+sudo bash bootstrap-oec.sh --package-dir "$PWD"
+sudo bash bootstrap-oec.sh --package-dir "$PWD" --dae-version 2.1.1
 ```
 
 默认安装 DAE 2.1.3。两种选择都会先验证并保存两个官方 ARM64 包，初始代理开关关闭。使用 `--package-dir` 时应把同一 Release 的六个安装文件（不含菜单附件）放在一起，系统依赖仍需 apt 联网。中断后使用相同版本参数重试。安装完成后重跑 bootstrap 只重试初始化，明确要求改版本会被拒绝。
@@ -133,7 +143,7 @@ sudo ty-factory-reset
 
 ### 已装旧包的测试机只补封装命令
 
-待新版 Preview 发布后，在原设备执行。用已安装的验签工具和项目公钥验证同一批次的两个文件，只提取封装命令，不运行安装器，不修改 DAE 或激活状态。已有设备不会自动执行此操作。
+在原设备执行。用已安装的验签工具和项目公钥验证同一批次的两个文件，只提取封装命令，不运行安装器，不修改 DAE 或激活状态。已有设备不会自动执行此操作。
 
 ```bash
 sudo bash <<'INSTALL'
@@ -144,7 +154,7 @@ trap 'rm -rf -- "$d"' EXIT
 mkdir "$d/cache"
 for name in release.json ty-gateway-oec-overlay.tar.gz; do
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 300 \
-    "https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/$name" -o "$d/$name"
+    "https://github.com/tikkacn/TY-Gateway-Releases/releases/download/v1.0.1/$name" -o "$d/$name"
 done
 /usr/local/bin/ty-release-fetch stage-local -json -channel pilot \
   -public-key /etc/ty-gateway/release-public.pem -output-dir "$d/cache" \

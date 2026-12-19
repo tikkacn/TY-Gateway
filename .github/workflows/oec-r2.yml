@@ -26,7 +26,7 @@ jobs:
       - name: Verify all published files and plan migration without credentials
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py'
-          python3 -I scripts/distribution/publish_r2.py "$RUNNER_TEMP/migrate" --download
+          python3 -I scripts/distribution/publish_r2.py "$RUNNER_TEMP/migrate" --mirror --download
       - if: inputs.operation == 'publish'
         run: python3 -m pip install 'boto3>=1.36,<2'
       - if: inputs.operation == 'publish'
@@ -34,6 +34,6 @@ jobs:
           TY_R2_ACCESS_KEY_ID: ${{ secrets.TY_R2_ACCESS_KEY_ID }}
           TY_R2_SECRET_ACCESS_KEY: ${{ secrets.TY_R2_SECRET_ACCESS_KEY }}
           TY_R2_ENDPOINT: ${{ secrets.TY_R2_ENDPOINT }}
-        run: python3 -I scripts/distribution/publish_r2.py "$RUNNER_TEMP/migrate" --publish
+        run: python3 -I scripts/distribution/publish_r2.py "$RUNNER_TEMP/migrate" --mirror --publish
       - if: inputs.operation == 'verify'
-        run: python3 -I scripts/distribution/publish_r2.py "$RUNNER_TEMP/migrate" --verify-public
+        run: python3 -I scripts/distribution/publish_r2.py "$RUNNER_TEMP/migrate" --mirror --verify-public

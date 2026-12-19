@@ -19,6 +19,28 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def verify_public_mirror(menu):
+    # These requests use only the public mirror. Neither credentials nor the old
+    # source repository are available to a customer device.
+    raw = "https://raw.githubusercontent.com/" + snap["PUBLIC"] + "/"
+    expected = {"main/install": (root / "scripts/install-oec-menu.sh").read_bytes(),
+                "main/menu/" + digest(menu) + ".sh": menu}
+    for channel, data in lock["channels"].items():
+        expected[f"release-index/channels/{channel}/linux-arm64/latest.json"] = data.encode()
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "public"
+        for name, data in expected.items():
+            snap["download"](raw + name, path, len(data))
+            check(path.read_bytes() == data, "Unexpected public file: " + name)
+            print("Public readback", name, digest(data), flush=True)
+    operator = runpy.run_path(str(root / "scripts/ty-oec"))
+    check(operator["RELEASE_REPO"] == snap["PUBLIC"], "Unexpected menu repository")
+    actual = operator["read_catalog"](operator["page"])
+    wanted = operator["read_catalog"](lambda n: lock["releases"][(n-1)*100:n*100])
+    check(actual == wanted, "Public version list does not match migration plan")
+    print("Unauthenticated public menu catalog matches", len(wanted), "versions")
+
+
 def make_plan(folder):
     build = runpy.run_path(str(root / "scripts/build-oec-menu.py"))["build"]
     menu = build()
@@ -106,11 +128,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--mirror", action="store_true",
+                        help="Stage the public distribution repository instead of the historical backup")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--publish", action="store_true")
     mode.add_argument("--verify-public", action="store_true")
     args = parser.parse_args()
-    snap["snapshot"](args.folder, args.download)
+    menu = None
+    if args.mirror:
+        menu = runpy.run_path(str(root / "scripts/build-oec-menu.py"))["build"]()
+        if args.download:
+            verify_public_mirror(menu)
+    snap["snapshot"](args.folder, args.download, mirror_menu=menu)
     objects = make_plan(args.folder)
     s3 = client() if args.publish else None
     for key, src in objects.items():
