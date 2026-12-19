@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """TY Gateway OEC local operator menu. No inbound listener or saved Cloud password."""
+import base64
 import contextlib
 import fcntl
 import hashlib
@@ -11,6 +12,7 @@ import re
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 BIN = Path("/usr/local/bin")
@@ -23,10 +25,35 @@ FETCH = BIN / "ty-release-fetch"
 BASE = "https://github.com/tikkacn/TY-Gateway/releases/download/"
 KEY_HASH = "78756e159ec392b52b146b049db79b0d94848ee10359841f58877aad192f1a3f"
 BOOTSTRAPS = {
+    "0.8.14": "b17ae7d9334c30f107b9d2694dcc5bac11ac272df7411035490e4b53bef4a8e6",
+    "0.8.13": "65daf449e3a2bef666fee479d75897d9e771a9f6f8ede1eb325d30a583c48e8e",
+    "0.8.12": "b84cea33f10e54266c8fcf302ecb27840a5eba0ff44ea2cde917fb82b9f1cdba",
+    "0.8.11": "868c2e8468d7cf10c9a6cc4ceebd05f5a0632d037685f064a83ea10000e38936",
+    "0.8.10": "e8a02e2c233472c5da7c537b1b4cc0a351efe261041ac45e9220a1beb17ee13a",
+    "0.8.9": "4cb65f5b1c09d45ec022a8a2f69b3a60bda25a18262fbcec285ee8588c226b5b",
+    "0.8.8": "d8116133aee1d3b8778d8ace10e5036387813b5f9498b7f9afd3ac7e22ac9ee2",
+    "0.8.7": "e121a41ec8bab78c1f096e71fb2dbb8cfe48bd2534f6f56377d8283e338a19e0",
+    "0.8.6": "13c7594d916f08b67f24601e9571180dc218b4c124510b25a5371a2f4d8bdf25",
+    "0.8.5": "8eac984fe808581b07e4f4dd8fff8b582730be226f40e33c55436ca0a5adcd83",
+    "0.8.4": "eefdad01931107f70298735143a4962817258e82ff7b3e9691dbccbdd322fe1b",
+    "0.8.2": "aae4a19cf620e3a5b4d595f35c09cdb7c982f8f36b5fe6e07d7556ae1dda8f03",
+    "0.8.1": "485aa09848589549cc9711fcf54ca2e8aa4b17e7ad64e9d4fdb21951e911e940",
+    "0.8.0": "c31f6c7887c824796d968626d646974faa48d3cf09661e6c392e02a9e651482d",
     "1.0.0": "d54b4b8daa2159a639739a86a97537e730f3598dbe8e5754f92a0bf07a037635",
     "1.0.1": "00ca7c32afc59c1477c05bc23618f7376d6f70355676c0c2b2b0d4fd866c9079",
 }
 BUILDS = {
+    "87244f6d570d612ca22949381485bc2ff61add452d7409dae608266d5f07048e": "0.8.14 Pilot",
+    "53a0c7b88993f0263dcf007a0f20968431a76d54c16cc27ee86ceb8e8335dc3c": "0.8.13 Pilot",
+    "0fc7be58cc23ce1dc491950d39cc2542be542e685dd4687b0562d01165eb2654": "0.8.12 Pilot",
+    "cf4d396c61ffd1cfe00e372af1c284ade3cfa4978ad24a5e49bf0b2e21f6436d": "0.8.11 Pilot",
+    "e0cd11072cf5c8b2587c6a338da27a55ab76d13e62b8017a4240e59058721f4c": "0.8.10 Pilot",
+    "e83a477a638552135b9ab0742ddfa2fa9eec56c51e9f25d9b93cb1718af47499": "0.8.9 Pilot",
+    "6904e37ecc1dce8584aa66fe0e6fc08dfb4d58a995ac41a1b2703f6c01611be6": "0.8.8 Pilot",
+    "a5e029d9079c668ff7a9c884b371f6f41dab4c946483867a614ce44a0ad75672": "0.8.7 Pilot",
+    "f9d6e0a91f58325aa9d07f51dad1b449c527ad9a4e5d595fe7b5b8ed914311f5": "0.8.6 Pilot",
+    "799e5194bfe7abb428a4e159bd5abbbffa27248c092583f4ee3c52f0ccdbbc7f": "0.8.5 Pilot",
+    "dc65423c86d7985781eee67a4d6d17ffdcf0d861b519ab3c1a790673b787aac3": "0.8.4 Pilot",
     "11e0a6d99cc95ce26f775d48757ee0b13a5f3dd669337e655c7e8597a5cb46c0": "1.0.0",
     "08a4a0b3f6d22ca7b1dfd23ef39389eb32d827cffbef1a5a452f008d54286433": "1.0.1 Preview (旧包)",
     "d29b07ea5f4db329a9d19b80403d04ab1430492a6743d78266a55f106fb4e893": "1.0.1 Preview",
@@ -75,6 +102,207 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
+# GitHub determines the guest-visible list, never the signing key or an
+# arbitrary download URL. The project uses numeric X.Y.Z with a separate channel.
+API = "https://api.github.com/repos/tikkacn/TY-Gateway/releases"
+PUB = b"""-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAFKXVtbn5xBRUdVM9k/xrP4LQ7bdSsPM0TLmdCiKBgU0=
+-----END PUBLIC KEY-----
+"""
+VERSION = r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}"
+VERIFIER = "ty-release-fetch-linux-arm64"
+SCRIPT = "bootstrap-oec.sh"
+REQUIRED = {SCRIPT, "release.json", VERIFIER, OVERLAY}
+CURL = ("curl", "--disable", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+        "--connect-timeout", "12", "--retry", "2")
+TEMPLATE_HASH = "1ad972e2c4b59a50806ceeeba999aac6f6665f0613e2a1da42e009124a296c59"
+
+
+def parts(version):
+    return tuple(map(int, version.split(".")))
+
+
+def page(number):
+    raw = subprocess.check_output([*CURL, "--max-time", "30", "--max-filesize", str(16 << 20),
+                                   "-H", "Accept: application/vnd.github+json",
+                                   f"{API}?per_page=100&page={number}"])
+    data = json.loads(raw)
+    require(isinstance(data, list), "GitHub 版本目录不可用。")
+    return data
+
+
+def catalog():
+    found = {}
+    print("正在查询 GitHub Releases…", flush=True)
+    for number in range(1, 101):
+        try:
+            rows = page(number)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError("无法取得完整版本目录，请检查网络或稍后重试。未选择任何版本。") from error
+        for item in rows:
+            tag = item.get("tag_name", "")
+            if (item.get("draft") is not False or not item.get("published_at")
+                    or type(item.get("prerelease")) is not bool
+                    or not re.fullmatch("v" + VERSION, tag)):
+                continue
+            assets = {}
+            for asset in item.get("assets", []):
+                name = asset.get("name", "")
+                if name not in REQUIRED and not re.fullmatch("dae-linux-arm64-v" + VERSION + r"\.deb", name):
+                    continue
+                if (asset.get("state") == "uploaded" and asset.get("size", 0) > 0
+                        and re.fullmatch("sha256:[a-f0-9]{64}", asset.get("digest") or "")):
+                    require(name not in assets, "同名发行文件重复。")
+                    assets[name] = asset["digest"][7:]
+            if not REQUIRED <= assets.keys():
+                continue
+            version = tag[1:]
+            channel = "pilot" if item["prerelease"] else "stable"
+            row = (version, channel, assets)
+            require(version not in found or found[version] == row, "版本目录更新中，请重新选择。")
+            found[version] = row
+        if len(rows) < 100:
+            require(found, "未找到具有完整安装文件和摘要的公开版本。")
+            return sorted(found.values(), key=lambda row: parts(row[0]), reverse=True)
+    raise RuntimeError("GitHub 版本目录分页异常，未执行安装。")
+
+
+def label(row):
+    return "v" + row[0] + (" 预览版" if row[1] == "pilot" else " 正式版")
+
+
+def select_release(choice, newer_than=None):
+    rows = catalog()
+    if newer_than:
+        rows = [r for r in rows if parts(r[0]) > parts(newer_than)]
+    if choice in ("4", "5"):
+        channel = "pilot" if choice == "4" else "stable"
+        rows = [r for r in rows if r[1] == channel]
+        require(rows, "该通道没有可安装的新版本。")
+        return rows[0]
+    require(rows, "未找到可升级版本。")
+    for i, row in enumerate(rows, 1):
+        print(f" {i:>3}   {label(row)}")
+    pick = ask("输入序号或完整版本号（可带 v），0 返回")
+    if pick in ("", "0"):
+        return None
+    if re.fullmatch("[1-9][0-9]{0,5}", pick) and int(pick) <= len(rows):
+        return rows[int(pick) - 1]
+    for row in rows:
+        if pick in (row[0], "v" + row[0]):
+            return row
+    raise RuntimeError("没有这个版本，请从列表选择。")
+
+
+def get_asset(directory, row, name):
+    version, _, assets = row
+    require(re.fullmatch(VERSION, version) and name in assets and Path(name).name == name,
+            "发行文件名或版本错误。")
+    dst = directory / name
+    print("下载并校验", name, flush=True)
+    limit = 512 << 20 if name == OVERLAY else (1 << 20 if name in (SCRIPT, "release.json") else 96 << 20)
+    run(*CURL, "--max-time", "300", "--max-filesize", str(limit), "-o", dst,
+        BASE + "v" + version + "/" + name)
+    require(digest(dst) == assets[name], name + " 摘要不符，停止操作。")
+    return dst
+
+
+def verify_bundle(directory, row):
+    version, channel, assets = row
+    envelope = json.loads(get_asset(directory, row, "release.json").read_bytes())
+    require(envelope["format_version"] == 1 and hashlib.sha256(PUB).hexdigest() == KEY_HASH,
+            "清单格式或项目公钥错误。")
+    raw = base64.b64decode(envelope["manifest"], validate=True)
+    sig = base64.b64decode(envelope["signature"], validate=True)
+    require(len(sig) == 64 and 0 < len(raw) < 65536, "清单格式错误。")
+    for name, data in (("key.pem", PUB), ("manifest", raw), ("sig", sig)):
+        (directory / name).write_bytes(data)
+    try:
+        subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
+                        "-inkey", directory / "key.pem", "-in", directory / "manifest",
+                        "-sigfile", directory / "sig"], capture_output=True, check=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError("签名验证未通过，请确认 OpenSSL 3 可用及文件来源正确。") from error
+    manifest = json.loads(raw)
+    require(manifest["format_version"] == 1 and manifest["product"] == "ty-gateway"
+            and manifest["platform"] == "linux-arm64" and manifest["channel"] == channel
+            and manifest["version"] == version and manifest["sha256"] == assets[OVERLAY]
+            and manifest["artifact"] == f"releases/{version}/{OVERLAY}"
+            and type(manifest["size"]) is int and 0 < manifest["size"] <= 512 << 20,
+            "签名清单与所选版本、通道或安装包不符。")
+    return manifest
+
+
+def signed_sources(directory, row, manifest):
+    archive = get_asset(directory, row, OVERLAY)
+    require(archive.stat().st_size == manifest["size"], "签名包大小不符。")
+    # Read only the build metadata. Never extract untrusted paths as root.
+    with tarfile.open(archive, "r:gz") as tar:
+        matches = [entry for entry in tar if re.fullmatch(r"[A-Za-z0-9_.-]+/overlay-manifest\.json", entry.name)]
+        require(len(matches) == 1 and matches[0].isfile() and matches[0].size <= 65536,
+                "缺少唯一的构建说明。")
+        meta = json.loads(tar.extractfile(matches[0]).read().decode("utf-8-sig"))
+    sources = meta["source_sha256"]
+    require(sources["release_fetch"] == row[2][VERIFIER], "验签程序与签名包不匹配。")
+    return sources
+
+
+def template_hash(source, row):
+    version, channel, pins = row
+    values = {
+        "release_version": (version, "RELEASE_VERSION"),
+        "channel": (channel, "RELEASE_CHANNEL"),
+        "fetch_sha256": (pins[VERIFIER], "FETCH_SHA256"),
+        "public_key_base64": (base64.b64encode(PUB).decode(), "PUBLIC_KEY_BASE64"),
+    }
+    r2 = "https://oec.uutec.net"
+    mirror = channel == "stable" and "r2_release_url=''" not in source.splitlines()
+    values["r2_release_url"] = (f"{r2}/releases/{version}" if mirror else "", "R2_RELEASE_URL")
+    values["r2_fetch_url"] = (f"{r2}/bootstrap/{version}/{VERIFIER}" if mirror else "", "R2_FETCH_URL")
+    lines = source.split("\n")
+    for key, (value, variable) in values.items():
+        line = f"{key}='{value}'"
+        require(lines.count(line) == 1, "安装脚本参数与所选版本不匹配。")
+        lines[lines.index(line)] = f"{key}='@{variable}@'"
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def prepare_script(directory, row):
+    version, channel, assets = row
+    script = get_asset(directory, row, SCRIPT)
+    source = script.read_bytes().decode("utf-8")
+    require(f"release_version='{version}'" in source.splitlines()
+            and f"channel='{channel}'" in source.splitlines()
+            and f"fetch_sha256='{assets[VERIFIER]}'" in source.splitlines()
+            and f"public_key_sha256='{KEY_HASH}'" in source.splitlines(), "安装器与通道、版本或公钥不匹配。")
+    # Older scripts were individually reviewed and pinned. Later templates
+    # are covered by the signed overlay; the GitHub API digest alone never
+    # authorizes a new root installer.
+    if BOOTSTRAPS.get(version) != assets[SCRIPT]:
+        manifest = verify_bundle(directory, row)
+        sources = signed_sources(directory, row, manifest)
+        require(template_hash(source, row) == sources.get("bootstrap_template", TEMPLATE_HASH),
+                "安装模板与签名包不符，请更新菜单。")
+    return script, source
+
+
+def dae_options(source, row):
+    versions = sorted([name[17:-4] for name in row[2] if name.startswith("dae-linux-arm64-v")],
+                      key=parts, reverse=True)
+    if "--dae-version)" in source and len(versions) > 1:
+        for i, version in enumerate(versions, 1):
+            print(f"  {i}  DAE {version}")
+        pick = ask("选择 DAE 序号，回车使用发行版默认，0 返回")
+        if pick == "0":
+            return None
+        if pick:
+            require(re.fullmatch("[1-9][0-9]{0,3}", pick) and int(pick) <= len(versions),
+                    "DAE 序号无效。")
+            return ["--dae-version", versions[int(pick) - 1]]
+    return []
+
+
+# Fixed, independently pinned fallback tools for already-installed boxes.
 def fetch(directory, name, version="1.0.1"):
     expected = BOOTSTRAPS[version] if name == "bootstrap-oec.sh" else PINS[name]
     dst = directory / name
@@ -87,25 +315,60 @@ def fetch(directory, name, version="1.0.1"):
 
 
 def installed():
-    return BUILDS.get(digest(FETCH), "未知版本" if FETCH.exists() else "未安装")
+    actual = digest(FETCH)
+    if not actual:
+        return "未安装" if not FETCH.exists() else "未知版本"
+    receipt = BOOT / "menu-release.json"
+    if receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size <= 512:
+        try:
+            data = json.loads(receipt.read_bytes())
+            if (data["verifier"] == actual and re.fullmatch(VERSION, data["version"])
+                    and data["channel"] in ("stable", "pilot")):
+                return data["version"] + (" Preview" if data["channel"] == "pilot" else "")
+        except (TypeError, KeyError, ValueError):
+            pass
+    return BUILDS.get(actual, "未知版本")
+
+
+def remember_install(row):
+    # Distinct legacy versions can share a verifier. Never assume that a later
+    # self-update or an incomplete installation is this selected release.
+    version, channel, assets = row
+    if digest(FETCH) != assets[VERIFIER] or digest(KEY) != KEY_HASH:
+        print("安装结果与目标版本不符，未记录版本。请检查设备状态。")
+        return
+    BOOT.mkdir(mode=0o700, exist_ok=True)
+    info = BOOT.lstat()
+    require(BOOT.resolve() == BOOT and info.st_uid == os.geteuid() and not info.st_mode & 0o022,
+            "预装记录目录权限异常。")
+    fd, temp = tempfile.mkstemp(dir=BOOT)
+    with os.fdopen(fd, "w") as out:
+        json.dump(dict(version=version, channel=channel, verifier=assets[VERIFIER]), out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(temp, BOOT / "menu-release.json")
 
 
 def existing():
-    require(installed() in BUILDS.values() and digest(KEY) == KEY_HASH,
+    require(re.fullmatch(VERSION, installed().split()[0]) and digest(KEY) == KEY_HASH,
             "未识别到受支持的 TY 安装和公钥，请先查看状态。")
 
 
-def stage(d):
+def stage(d, row=None):
     existing()
+    version, channel = row[:2] if row else ("1.0.1", "pilot")
     for name in ("release.json", OVERLAY):
-        fetch(d, name)
+        if row:
+            get_asset(d, row, name)
+        else:
+            fetch(d, name)
     cache = d / "cache"
     cache.mkdir(mode=0o700)
     result = json.loads(subprocess.check_output(
-        [FETCH, "stage-local", "-json", "-channel", "pilot", "-public-key", KEY,
+        [FETCH, "stage-local", "-json", "-channel", channel, "-public-key", KEY,
          "-output-dir", cache, "-bundle", d / "release.json", "-artifact", d / OVERLAY]))
     staged = Path(result["staged"])
-    require(result["version"] == "1.0.1" and staged.is_absolute() and staged.resolve() == staged
+    require(result["version"] == version and result["channel"] == channel and staged.is_absolute() and staged.resolve() == staged
             and cache in staged.parents, "签名包版本或路径不符。")
     return staged / "payload/usr/local/bin"
 
@@ -156,7 +419,7 @@ def status():
                     print(f"本地管理 http://{item['local']}:8088")
 
 
-def install(version, dae):
+def install(choice):
     state = BOOT / "state"
     retry = state.is_file() and state.read_text().strip() == "in-progress"
     require(not (AGENT / "credentials.json").exists() and
@@ -164,33 +427,67 @@ def install(version, dae):
             "已有安装，重试初始化请选 10，升级请选 11。")
     if retry:
         print("发现中断的预装，请按原软件及 DAE 版本重试。")
-    install_identity()
-    print("联网预装可能自动激活。请先确认已写好 SN 和 MAC，后台已预登记该 MAC。")
-    if not consent(f"安装 TY {version}，DAE {dae}"):
+    row = select_release(choice)
+    if not row:
         return
-    with tempfile.TemporaryDirectory() as tmp:
-        script = fetch(Path(tmp), "bootstrap-oec.sh", version)
-        options = ["--dae-version", dae] if version == "1.0.1" else []
-        run("bash", script, *options)
+    print("目标版本", label(row))
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+        directory = Path(tmp)
+        script, source = prepare_script(directory, row)
+        options = dae_options(source, row)
+        if options is None:
+            return
+        address = install_identity()
+        print("联网预装可能自动激活。请确认网口 MAC 唯一且已预登记。")
+        dae = "DAE " + options[-1] if options else "使用发行版默认 DAE"
+        if not consent(f"安装 {label(row)}，{dae}"):
+            return
+        # Reuse the verified archive for new releases without a second download.
+        if (directory / OVERLAY).exists() and "--package-dir)" in source:
+            debs = sorted(n for n in row[2] if n.endswith(".deb"))
+            if debs:
+                for name in [VERIFIER, *debs]:
+                    get_asset(directory, row, name)
+                options.extend(["--package-dir", directory])
+        require(wired()[1] == address, "确认后网口地址发生变化，请重新核对。")
+        try:
+            run("bash", script, *options)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 3 and state.exists() and state.read_text().strip() == "complete":
+                remember_install(row)
+            raise
+        remember_install(row)
 
 
 def upgrade():
     existing()
-    require(installed() == "1.0.0", "此项仅用于 1.0.0。旧 Preview 可直接选 7 或 8。")
-    if not consent("升级到 1.0.1 Preview 并保留现有 DAE 和激活状态，管理服务可能短暂中断"):
+    current = installed().split()[0]
+    print("当前版本", installed())
+    choice = {"1": "4", "2": "5", "3": "6"}.get(
+        ask("1 最新预览版    2 最新正式版    3 选择更高版本    0 返回"))
+    if not choice:
         return
-    with tempfile.TemporaryDirectory() as tmp:
+    row = select_release(choice, current)
+    if not row or not consent(f"升级到 {label(row)}，保留现有 DAE 和身份，管理服务可能短暂中断"):
+        return
+    version, channel, assets = row
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
         d = Path(tmp)
-        switcher = stage(d) / "ty-dae-switch"
-        require(digest(switcher) == TOOLS["ty-dae-switch"], "版本工具校验失败。")
-        cache_dae(switcher, d)
-        run(EXEC / "ty-gateway-update", "apply-local", "--channel", "pilot",
-            "--expect-version", "1.0.1", "--bundle", d / "release.json", "--artifact", d / OVERLAY)
+        target = stage(d, row)
+        switcher = target / "ty-dae-switch"
+        packages = [name for name in assets if name.endswith(".deb")]
+        if switcher.is_file() and len(packages) >= 2:
+            for name in packages:
+                get_asset(d, row, name)
+            run("/usr/bin/python3", "-I", switcher, "--cache-from", d)
+        run(EXEC / "ty-gateway-update", "apply-local", "--channel", channel,
+            "--expect-version", version, "--bundle", d / "release.json", "--artifact", d / OVERLAY)
+        remember_install(row)
 
 
 def switch():
     existing()
-    require(installed().startswith("1.0.1"), "1.0.0 请先选 11 升级，或保持原有 DAE。")
+    require((BIN / "ty-dae-switch").is_file(), "当前版本没有切换工具，请先选 11 升级。")
     version = {"1": "2.1.3", "2": "2.1.1"}.get(ask("1 切到 2.1.3    2 切到 2.1.1    0 返回"))
     if not version or not consent(f"切换到 DAE {version}，正在代理的连接可能短暂中断"):
         return
@@ -367,6 +664,7 @@ def install_identity():
         print("检测到网口固定 MAC 设置，请务必核对目标机的唯一地址。")
     expected = ask("输入此机写号后预登记的 LAN MAC，回车取消")
     require(mac(expected) == actual, "未确认目标 MAC，没有执行安装。")
+    return actual
 
 
 MENU = """
@@ -375,15 +673,15 @@ MENU = """
   1  查看设备和服务状态       2  只读核对 SN 和 MAC
   3  排查固定 MAC             对照写号工具回读值
 
-  4  安装 1.0.1 Preview      DAE 2.1.3
-  5  安装 1.0.1 Preview      DAE 2.1.1
-  6  安装 1.0.0 正式版       DAE 2.1.1
+  4  安装最新预览版          Preview / Pilot
+  5  安装最新正式版          Stable
+  6  安装指定版本            按序号或版本号选择
 
   7  交付前检查              不反激活
   8  清理至待激活并关机       核对 MAC 后执行
   9  切换 DAE 版本           优先使用离线缓存
  10  重试初始化规则和节点
- 11  正式版升级到 Preview     保留 DAE 和身份
+ 11  升级已安装的 TY         选择通道或更高版本，保留身份
  12  设置中国时区             Asia/Shanghai
   0  退出
 """
@@ -401,7 +699,7 @@ def dispatch(choice):
     if (BOOT / "factory.pending").exists():
         require(choice in ("7", "8"), "设备正在封装。请检查状态，完成后关机。")
     if choice in ("4", "5", "6"):
-        install("1.0.0" if choice == "6" else "1.0.1", "2.1.3" if choice == "4" else "2.1.1")
+        install(choice)
     elif choice in ("7", "8"):
         handoff(choice == "7")
     elif choice == "9":
@@ -441,7 +739,7 @@ def main():
                 print(f"操作未完成，退出码 {error.returncode}。请检查上方提示。")
         except RuntimeError as error:
             print(error)
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
             print(f"操作未完成，{type(error).__name__}。请检查设备、驱动及本机状态。")
 
 

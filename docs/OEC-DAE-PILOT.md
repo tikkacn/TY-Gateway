@@ -4,29 +4,40 @@
 
 ## OEC 中文数字菜单
 
-在可信的 ARM64 Armbian 交互终端上执行。需要 Python 3、curl 和 sudo。首次运行只把菜单放到 `/usr/local/bin/ty-oec` 并打开菜单。若使用 root 可省略 sudo。菜单作为单独的 Release 附件分发，未包含在 overlay 签名内。以下命令先核对附件摘要。安装软件时仍核对安装脚本、项目公钥和签名包。
+在可信的 ARM64 Armbian 交互终端上执行。需要 Python 3、curl 和 sudo。首次运行只把菜单放到 `/usr/local/bin/ty-oec` 并打开菜单。若使用 root 可省略 sudo。菜单作为单独的 Release 附件分发，未包含在 overlay 签名内。新版校验用到 OpenSSL 3。固定入口会先核对菜单附件摘要，已安装旧菜单的机器也可用此命令更新菜单。安装软件时仍核对安装脚本、项目公钥和签名包。
 
 ```bash
-curl -fsSL https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/ty-oec-menu.sh -o ty-oec-menu.sh &&
-echo 'cee9a68136576d5221dc8a936278bf2248f15e92e77e9139d3eeea71132d252d  ty-oec-menu.sh' | sha256sum -c - &&
+curl -fsSL https://raw.githubusercontent.com/tikkacn/TY-Gateway/main/scripts/install-oec-menu.sh | sudo bash
+```
+
+手动校验和运行同一份菜单也可以使用以下命令。
+
+```bash
+curl -fsSL 'https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/ty-oec-menu.sh?v=e124def36683' -o ty-oec-menu.sh &&
+echo 'e124def366830ca7ce273929958ed7a5d271b6c06c28fcee5c6bfc1f91dd4594  ty-oec-menu.sh' | sha256sum -c - &&
 sudo bash ty-oec-menu.sh
 ```
 
-以后运行 `sudo ty-oec`。菜单不会更改自动更新设置。
+以后运行 `sudo ty-oec`。更新菜单不会重装 TY、改动自动更新设置或激活设备。v1.0.1 是菜单附件存放位置，实际安装版本由菜单选择。
 
 | 选项 | 用途 |
 | --- | --- |
 | 1 | 查看本机版本、凭据是否存在、服务状态和本地管理地址。凭据存在不代表云端在线。 |
 | 2 | 只读核对设备树 SN、网口实际 MAC 及可读的厂商区值。 |
 | 3 | 排查镜像固定 MAC，核对 RKDevInfoWriteTool 回读的 LAN MAC。 |
-| 4 / 5 | 安装 1.0.1 Preview，分别使用 DAE 2.1.3 / 2.1.1。 |
-| 6 | 安装 1.0.0 正式版和 DAE 2.1.1。 |
+| 4 | 新机安装最新预览版（Preview / Pilot）。 |
+| 5 | 新机安装最新正式版（Stable）。 |
+| 6 | 新机安装指定版本。可选列表序号或输入完整版本号，如 `0.8.14` 或 `v1.0.0`。 |
 | 7 | 只检查本机交付条件。旧包缺少工具时会从签名包临时加载。 |
 | 8 | 输入 RESET、后台登录信息和本机 MAC，核实云端反激活后清理并关机。 |
 | 9 | 切换 DAE。优先读取本地缓存，无有效缓存则重新下载。 |
 | 10 | 重试初始化规则与节点，不重装。 |
-| 11 | 从 1.0.0 升级到 Preview，保留设备身份和 DAE 版本。 |
+| 11 | 升级现有设备。可选最新预览版、最新正式版或指定更高版本，保留设备身份和 DAE 版本。 |
 | 12 / 0 | 设置上海时区 / 退出。 |
+
+4、5、6 和 11 操作时才查询 GitHub Releases。按 `v主版本.次版本.修订号` 数值从高到低排序，按 GitHub 预发布标记区分通道。跳过草稿、未发布项目，以及缺少安装器、验签工具、清单、安装包或 SHA-256 的条目。拉取失败或验签不通过会停止，不自动换通道。选 11 时只提供更高版本，不支持就地降级或覆盖同号版本。只需切换 DAE 可用 9。
+
+预装时若发行版支持选择 DAE 并提供多个包，就会再显示 DAE 序号，回车使用发行版默认值。旧版按原安装器默认值执行。历史安装包的服务和出厂功能可能不同，交付前请先用 7 检查。每次操作都会显示选中的 TY 版本，确认后才安装。
 
 已测试完的机器可直接选 7、8。请先在后台核对订阅预绑定，使用局域网直连，详见下方交付说明。原来的 1.0.0 及旧 Preview 均无需为此重装。此菜单不会自动反激活任何设备。
 
@@ -44,6 +55,8 @@ sudo bash ty-oec-menu.sh
 参考 [RKDevInfoWriteTool 说明](https://community.t-firefly.com/docs/tools/production-tool/Device-Info-Write-Tool/rkdev-info-write-tool)、[Rockchip 6.1 接口](https://github.com/rockchip-linux/kernel/blob/develop-6.1/include/uapi/misc/rkflash_vendor_storage.h)、[NetworkManager 有线连接配置](https://networkmanager.dev/docs/api/latest/settings-802-3-ethernet.html)。相同内核版本的不同镜像也可能包含不同驱动。OEC 实机交付、客户现场重新认领及网络转发仍需验证。
 
 ## 发布
+
+后续版本沿用三段数字标签和现有签名格式。发布前核对签名通道与 GitHub 预发布标记一致。新构建的 overlay 在 `source_sha256.bootstrap_template` 中包含安装模板摘要。对未固定摘要的安装脚本，菜单先使用内置项目公钥验证发布清单和软件包，再比对包内验签工具摘要和安装模板摘要。保持该格式时无需逐版更新菜单。历史安装器按已核验摘要识别，其内部继续验签。
 
 以下为首次创建 Preview 的流程。已发布版本不会被该创建脚本覆盖。独立菜单使用单独的构建和发布步骤。
 

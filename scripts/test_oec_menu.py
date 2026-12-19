@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import hashlib
 import io
@@ -12,6 +13,14 @@ from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 OLD = {1: b"ROCK123", 3: bytes.fromhex("02AABBCCDD00")}
+
+
+def release(version, preview=False, draft=False):
+    names = ["release.json", "ty-gateway-oec-overlay.tar.gz", "ty-release-fetch-linux-arm64", "bootstrap-oec.sh"]
+    if preview and version != "0.8.14":
+        names.extend(["dae-linux-arm64-v2.1.1.deb", "dae-linux-arm64-v2.1.3.deb"])
+    return dict(tag_name="v" + version, prerelease=preview, draft=draft, published_at="2026-01-01",
+                assets=[dict(name=n, state="uploaded", size=20, digest="sha256:"+"a"*64) for n in names])
 
 
 class TestMenu(unittest.TestCase):
@@ -30,6 +39,9 @@ class TestMenu(unittest.TestCase):
         m.update(ask=lambda q: self.inputs.pop(0), run=self.run, wired=lambda *args: (self.root / "eth0", "02AABBCCDD00"),
                  cloned=lambda _: None, vendor_values=lambda: ("ROCK123", "02AABBCCDD00"),
                  BOOT_FILES=(self.root / "armbianEnv.txt",), optional=lambda *args: "")
+        self.original = runpy.run_path(str(HERE / "ty-oec"))["main"].__globals__
+        m.update(page=lambda _: [release("1.1.9"), release("0.8.14", True), release("1.1.10", True)],
+                 prepare_script=Mock(return_value=("bootstrap", "--dae-version)")), remember_install=Mock())
         silence = contextlib.redirect_stdout(io.StringIO())
         silence.__enter__()
         self.addCleanup(silence.__exit__, None, None, None)
@@ -37,20 +49,126 @@ class TestMenu(unittest.TestCase):
     def test_shell_bundle_has_exact_python_and_no_unquoted_expansion(self):
         file = runpy.run_path(str(HERE / "build-oec-menu.py"))["build"]()
         subprocess.run(["bash", "-n"], input=file, check=True)
+        installer = HERE / "install-oec-menu.sh"
+        self.assertIn(hashlib.sha256(file).hexdigest(), installer.read_text())
+        subprocess.run(["bash", "-n", installer], check=True)
         payload = file.split(b"<<'TY_OEC_MENU_EOF'\n")[1].split(b"\nTY_OEC_MENU_EOF\n")[0] + b"\n"
         self.assertEqual(payload, (HERE / "ty-oec").read_bytes())
         self.assertIn(hashlib.sha256(payload).hexdigest().encode(), file)
         subprocess.run(["/usr/bin/python3", "-I", HERE / "ty-oec", "--help"], stdout=subprocess.PIPE, check=True)
 
     def test_numbered_installs(self):
-        self.m["fetch"] = Mock(return_value="bootstrap")
-        self.inputs.extend(["02:aa:bb:cc:dd:00", "y"] * 3)
-        for key, version, args in (("4", "1.0.1", ["--dae-version", "2.1.3"]),
-                                   ("5", "1.0.1", ["--dae-version", "2.1.1"]),
-                                   ("6", "1.0.0", [])):
+        self.inputs.extend(["2", "02:aa:bb:cc:dd:00", "y", "02AABBCCDD00", "y",
+                            "v0.8.14", "02AABBCCDD00", "y", "1", "1", "02AABBCCDD00", "y"])
+        for key, version, args in (("4", "1.1.10", ["--dae-version", "2.1.1"]),
+                                   ("5", "1.1.9", []), ("6", "0.8.14", []),
+                                   ("6", "1.1.10", ["--dae-version", "2.1.3"])):
             self.m["dispatch"](key)
-            self.assertEqual(self.m["fetch"].call_args.args[-1], version)
+            self.assertEqual(self.m["prepare_script"].call_args.args[-1][0], version)
             self.run.assert_called_with("bash", "bootstrap", *args)
+
+    def test_exact_release_by_id_and_version(self):
+        self.inputs.extend(["2", "1.1.9", "v1.1.9", "0", "", "999", "v1.2.3/other", "v0.0.5"])
+        for _ in range(3):
+            self.assertEqual(self.m["select_release"]("6")[:2], ("1.1.9", "stable"))
+        for _ in range(2):
+            self.assertIsNone(self.m["select_release"]("6"))
+        for _ in range(3):
+            with self.assertRaises(RuntimeError):
+                self.m["select_release"]("6")
+
+    def test_pagination_and_channel_isolation(self):
+        pages = [[{"draft": True}] * 99 + [release("1.1.9")],
+                 [release("1.1.10"), release("2.0.0", True), release("9.0.0", True, True)]]
+        self.m["page"] = lambda n: pages[n-1]
+        self.assertEqual(self.m["select_release"]("4")[:2], ("2.0.0", "pilot"))
+        self.assertEqual(self.m["select_release"]("5")[:2], ("1.1.10", "stable"))
+        with self.assertRaises(RuntimeError):
+            self.m["select_release"]("5", "1.1.10")
+        pages[1].clear()
+        with self.assertRaises(RuntimeError):
+            self.m["select_release"]("4")
+
+    def test_partial_catalog_never_treated_as_latest(self):
+        def page(n):
+            if n == 1:
+                return [release("1.0.1")] * 100
+            raise OSError
+        self.m["page"] = page
+        with self.assertRaises(RuntimeError):
+            self.m["dispatch"]("5")
+        self.run.assert_not_called()
+
+    def test_skip_invalid_tags_missing_packages_and_drafts(self):
+        bad = release("5.0.0")
+        bad["assets"][0]["digest"] = None
+        missing = release("5.0.1")
+        missing["assets"].pop()
+        test = [bad, missing, release("0.5.0"), release("8.0.1", True, True), release("bad/../../0"),
+                release("5.0.2-rc1"), release("1.02.1"), release("99.0.0", True, True)]
+        self.m["page"] = lambda _: test
+        self.assertEqual([r[0] for r in self.m["catalog"]()], ["0.5.0"])
+
+    def test_upgrade_guards(self):
+        self.m.update(existing=lambda: None, installed=lambda: "1.1.9", stage=Mock(return_value=self.root))
+        self.inputs.extend(["3", "0.8.14", "2", "1", "y"])
+        for _ in range(2):
+            with self.assertRaises(RuntimeError):
+                self.m["dispatch"]("11")
+        self.run.assert_not_called()
+        self.m["dispatch"]("11")
+        args = self.run.call_args.args
+        self.assertEqual(args[1:6], ("apply-local", "--channel", "pilot", "--expect-version", "1.1.10"))
+
+    def test_receipt_tracks_verifier(self):
+        m = self.original
+        m.update(BOOT=self.root / "BOOT", FETCH=self.root / "fetch", KEY=self.root / "public")
+        m["KEY"].write_bytes(m["PUB"])
+        m["FETCH"].write_bytes(b"verified executable")
+        m["remember_install"](("2.0.0", "stable", {m["VERIFIER"]: m["digest"](m["FETCH"])}))
+        self.assertEqual(m["installed"](), "2.0.0")
+        m["FETCH"].write_bytes(b"different executable")
+        self.assertEqual(m["installed"](), "未知版本")
+
+    def test_future_installer_must_match_signed_template(self):
+        m = self.original
+        prep = runpy.run_path(str(HERE / "prepare-oec-bootstrap.py"))
+        source = prep["TEMPLATE"].read_text()
+        for channel in ("pilot", "stable"):
+            version = "2.3.4"
+            row = version, channel, {m["VERIFIER"]: "f" * 64, m["SCRIPT"]: "1" * 64}
+            data = prep["render_bootstrap_template"](source, {"channel":channel,"version":version},
+                                                      "f"*64, m["PUB"], channel=="stable")
+            script = self.root / "bootstrap"
+            script.write_text(data)
+            m.update(get_asset=lambda *a: script, verify_bundle=lambda *a: {},
+                     signed_sources=lambda *a: {"bootstrap_template":hashlib.sha256(source.encode()).hexdigest()})
+            self.assertEqual(m["prepare_script"](self.root, row)[1], data)
+            script.write_text(data + "\necho unexpected\n")
+            with self.assertRaises(RuntimeError):
+                m["prepare_script"](self.root, row)
+            script.write_text(data.replace("2.3.4", "3.0.0"))
+            with self.assertRaises(RuntimeError):
+                m["prepare_script"](self.root, row)
+
+    def test_manifest_must_be_signed_and_bound_to_tag(self):
+        m = self.original
+        raw = {"format_version":1, "product":"ty-gateway", "platform":"linux-arm64",
+               "channel":"pilot", "version":"1.2.3", "sha256":"a"*64, "size":123,
+               "artifact":"releases/1.2.3/" + m["OVERLAY"]}
+        row = ("1.2.3", "pilot", {m["OVERLAY"]: "a"*64})
+        file = self.root / "bundle"
+        file.write_text(json.dumps({"format_version":1, "signature":base64.b64encode(bytes(64)).decode(),
+                                   "manifest":base64.b64encode(json.dumps(raw).encode()).decode()}))
+        m["get_asset"] = lambda *args: file
+        with self.assertRaises(RuntimeError):
+            m["verify_bundle"](self.root, row)
+        with patch("subprocess.run"):
+            self.assertEqual(m["verify_bundle"](self.root, row), raw)
+            for invalid in [("1.2.4","pilot",row[2]), ("1.2.3","stable",row[2]),
+                            ("1.2.3","pilot",{m["OVERLAY"]:"b"*64})]:
+                with self.assertRaises(RuntimeError):
+                    m["verify_bundle"](self.root, invalid)
 
     def test_no_reinstall(self):
         self.m["FETCH"].touch()
@@ -67,7 +185,7 @@ class TestMenu(unittest.TestCase):
         self.assertEqual(self.run.call_count, 1)
 
     def test_no_implicit_action(self):
-        self.inputs.extend(["02AABBCCDD00", ""] * 3 + ["no"])
+        self.inputs.extend(["0", "02AABBCCDD00", "", "0", "no"])
         for key in ("4", "5", "6", "8", "8; reboot", "", "x"):
             self.m["dispatch"](key)
         self.run.assert_not_called()
@@ -106,6 +224,7 @@ class TestMenu(unittest.TestCase):
         m = self.m
         m.update(existing=lambda: None, installed=lambda: "1.0.1 Preview",
                  helper=lambda _: contextlib.nullcontext("tool"))
+        (m["BIN"] / "ty-dae-switch").touch()
         self.inputs.extend(["2", "y"])
         m["digest"] = lambda p: m["PINS"][p.name]
         m["dispatch"]("9")
@@ -141,12 +260,13 @@ class TestMenu(unittest.TestCase):
     def test_no_vendor_no_guess(self):
         self.m["vendor_values"] = lambda: (None, None)
         self.m["dispatch"]("2")
-        self.inputs.append("02:aa:bb:cc:dd:01")
+        self.inputs.extend(["", "02:aa:bb:cc:dd:01"])
         with self.assertRaises(RuntimeError):
             self.m["dispatch"]("4")
         self.run.assert_not_called()
 
     def test_random_or_mismatch_prevents_enrollment(self):
+        self.inputs.append("")
         self.m["cloned"] = lambda _: "random"
         with self.assertRaises(RuntimeError):
             self.m["dispatch"]("4")

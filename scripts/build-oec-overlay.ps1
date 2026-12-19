@@ -109,6 +109,7 @@ $manifest = [ordered]@{
     stock_endpoint_migration = 'exact stock Cloud URL and saved credential server migrate together from HTTPS 443 to 8443; transaction failures restore pre-existing files'
     defaults = @{ auto_enroll = $true; frpc_enabled = $false; dae_included = $false; dae_proxy_routing = $false; dhcp_active = $false; lan_dns_active = $false }
     source_sha256 = [ordered]@{
+        bootstrap_template = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $PSScriptRoot 'bootstrap-oec.template.sh')).Hash.ToLowerInvariant()
         agent = (Get-FileHash -Algorithm SHA256 -LiteralPath $agentPath).Hash.ToLowerInvariant()
         local_manager = (Get-FileHash -Algorithm SHA256 -LiteralPath $localManagerPath).Hash.ToLowerInvariant()
         dae_helper = (Get-FileHash -Algorithm SHA256 -LiteralPath $daeHelperPath).Hash.ToLowerInvariant()

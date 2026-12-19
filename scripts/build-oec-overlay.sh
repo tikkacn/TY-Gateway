@@ -82,7 +82,7 @@ manifest = {
     'changes': ['install ARM64 Agent with local default-off dae proxy gate', 'install local password-protected OEC management UI as a separate low-privilege user', 'apply DHCP/DNS and MAC/IP settings through a dedicated dnsmasq service on explicit local save', 'apply static OEC IPv4 through a restricted root helper with automatic NetworkManager rollback until new-address login confirmation', 'install root-scoped dae config helper', 'install optional FRPC client', 'install systemd units', 'create low-privilege service users'],
     'never_changes': ['/boot', 'Loader', 'DTB', 'partition table', 'existing agent.env', 'existing credentials.json', 'unrelated applications'],
     'defaults': {'auto_enroll': True, 'frpc_enabled': False, 'dae_included': False, 'dae_proxy_routing': False, 'dhcp_active': False, 'lan_dns_active': False},
-    'source_sha256': {'agent': sha(sys.argv[2]), 'frpc': sha(sys.argv[3]), 'dae_helper': sha(sys.argv[4]), 'local_manager': sha(sys.argv[5]), 'release_fetch': sha(sys.argv[6])},
+    'source_sha256': {'bootstrap_template': sha('scripts/bootstrap-oec.template.sh'), 'agent': sha(sys.argv[2]), 'frpc': sha(sys.argv[3]), 'dae_helper': sha(sys.argv[4]), 'local_manager': sha(sys.argv[5]), 'release_fetch': sha(sys.argv[6])},
 }
 (out / 'overlay-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
 PY
