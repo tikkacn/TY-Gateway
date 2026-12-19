@@ -57,15 +57,164 @@ class TestMenu(unittest.TestCase):
         self.assertIn(hashlib.sha256(payload).hexdigest().encode(), file)
         subprocess.run(["/usr/bin/python3", "-I", HERE / "ty-oec", "--help"], stdout=subprocess.PIPE, check=True)
 
-    def test_numbered_installs(self):
-        self.inputs.extend(["2", "02:aa:bb:cc:dd:00", "y", "02AABBCCDD00", "y",
-                            "v0.8.14", "02AABBCCDD00", "y", "1", "1", "02AABBCCDD00", "y"])
-        for key, version, args in (("4", "1.1.10", ["--dae-version", "2.1.1"]),
-                                   ("5", "1.1.9", []), ("6", "0.8.14", []),
-                                   ("6", "1.1.10", ["--dae-version", "2.1.3"])):
-            self.m["dispatch"](key)
-            self.assertEqual(self.m["prepare_script"].call_args.args[-1][0], version)
-            self.run.assert_called_with("bash", "bootstrap", *args)
+    def mock_install(self):
+        m = self.m
+        m.update(check_version=Mock(), apply_dae=Mock(), dae_binary=Mock(return_value="candidate"))
+        self.dae_rows = [self.official("2.1.3"), self.official("2.1.2"), self.official("2.1.1")]
+        m["dae_api"] = Mock(side_effect=lambda url: self.dae_rows[0] if url == "/latest" else self.dae_rows)
+        self.m["page"] = Mock(side_effect=self.m["page"])
+        orig = self.m["page"]
+        def named(n):
+            rows = orig(n)
+            for release in rows:
+                for a in release["assets"]:
+                    if a["name"] in m["PINS"] and a["name"].endswith(".deb"):
+                        a["digest"] = "sha256:" + m["PINS"][a["name"]]
+            return rows
+        m["page"] = Mock(side_effect=named)
+        return m
+
+    def official(self, version):
+        item = release(version)
+        item["assets"] = [dict(name="dae-linux-arm64.deb",size=20,state="uploaded",
+                               digest="sha256:" + self.m["DAE_PINS"].get(version, "b"*64))]
+        return item
+
+    def test_wizard_early_exit(self):
+        m = self.mock_install()
+        confirm = Mock()
+        for answers in (["0"], ["y","n"], ["",""], ["", "y","0"], ["n","0"]):
+            self.inputs.extend(answers)
+            self.assertIsNone(m["install"](confirm))
+        self.assertFalse(self.inputs)
+        for fn in (m["page"], m["dae_api"], m["prepare_script"], self.run, confirm):
+            fn.assert_not_called()
+
+    def test_fresh_install_order_and_native_dae(self):
+        m = self.mock_install()
+        confirm = Mock()
+        self.inputs.extend(["", "y", "2", "1", "y"])
+        self.assertEqual(m["install"](confirm), "done")
+        confirm.assert_called_once()
+        m["dae_api"].assert_called_once_with("/latest")
+        self.assertEqual(m["prepare_script"].call_args.args[-1][:2], ("1.1.10","pilot"))
+        self.run.assert_called_once_with("bash","bootstrap","--dae-version","2.1.3")
+        m["dae_binary"].assert_not_called()
+        m["check_version"].assert_called_once_with(m["DAE_BIN"],"2.1.3")
+        self.assertFalse(self.inputs)
+
+    def test_stable_latest_and_historical_manual(self):
+        m = self.mock_install()
+        for answers, ty, dae in ((["n","1","1","y"],"1.1.9","2.1.3"),
+                                 (["y","y","3","v0.8.14","2","2","y"],"0.8.14","2.1.2"),
+                                 (["y","y","3","1","2","v2.1.2","y"],"1.1.10","2.1.2")):
+            self.inputs.extend(answers)
+            m["dispatch"]("4")
+            self.assertEqual(m["prepare_script"].call_args.args[-1][0], ty)
+            self.run.assert_called_with("bash","bootstrap")
+            m["apply_dae"].assert_called_with("candidate", dae)
+        self.assertFalse(self.inputs)
+
+    def test_dae_select_latest_manual_and_pagination(self):
+        m = self.mock_install()
+        bad = self.official("9.0.9")
+        bad["prerelease"] = True
+        other = self.official("9.0.8")
+        other["assets"][0]["digest"] = None
+        arm = self.official("4.0.0")
+        arm["assets"][0]["name"] = "dae-linux-amd64.deb"
+        m["dae_api"] = Mock(side_effect=[[bad,other,arm]*3+[self.official("2.9.9")],
+                                         [self.official("2.10.0")]])
+        self.inputs.extend(["2","1"])
+        self.assertEqual(m["select_dae"]()[0],"2.10.0")
+        self.assertEqual(m["dae_api"].call_count, 2)
+        m["dae_api"] = Mock(return_value=bad)
+        self.inputs.extend(["1"])
+        with self.assertRaises(RuntimeError):
+            m["select_dae"]()
+        changed = self.official("2.1.3")
+        changed["assets"][0]["digest"] = "sha256:"+"0"*64
+        with self.assertRaises(RuntimeError):
+            m["dae_release"](changed)
+
+    def test_cancel_no_download_or_persistent_changes(self):
+        m = self.mock_install()
+        confirm = Mock()
+        for answers in (["n","3","0"], ["n","1","0"], ["n","2","2","0"], ["n","2","1","n"]):
+            self.inputs.extend(answers)
+            self.assertIsNone(m["install"](confirm))
+        for fn in (m["prepare_script"],m["dae_binary"],self.run,confirm):
+            fn.assert_not_called()
+        self.inputs.extend(["n","1","2","2.1.1;id"])
+        with self.assertRaises(RuntimeError):
+            m["install"](confirm)
+        self.run.assert_not_called()
+
+    def test_identity_changes_after_confirmation(self):
+        m = self.mock_install()
+        m["vendor_values"] = Mock(side_effect=[("SN1",None),("SN2",None)])
+        self.inputs.extend(["y","y","1","1","y"])
+        with self.assertRaisesRegex(RuntimeError, "已变化"):
+            m["install"]()
+        self.run.assert_not_called()
+
+    def test_confirmed_only_after_explicit_yes(self):
+        m = self.mock_install()
+        m["vendor_values"] = lambda: (None,None)
+        self.inputs.extend(["", "n"])
+        m["dispatch"]("4")
+        m["page"].assert_not_called()
+        self.run.assert_not_called()
+
+    def test_incomplete_preparation_and_failed_binary(self):
+        m = self.mock_install()
+        def boot(*cmd):
+            (m["BOOT"]/"state").write_text("complete")
+            raise subprocess.CalledProcessError(3,cmd)
+        self.run.side_effect = boot
+        self.inputs.extend(["n","1","1","y"])
+        m["apply_dae"].side_effect = RuntimeError("invalid DAE")
+        with self.assertRaisesRegex(RuntimeError, "TY 已安装"):
+            m["install"]()
+        m["apply_dae"].assert_called_once()
+        m["remember_install"].assert_called_once()
+
+    def test_deb_size_hash_metadata_and_elf(self):
+        from test_dae_switch import make_deb
+        m = self.original
+        version = "2.9.1"
+        pin = make_deb(self.root, version)
+        pkg = self.root / f"dae-linux-arm64-v{version}.deb"
+        m["run"] = lambda *cmd: cmd[-2].write_bytes(pkg.read_bytes())
+        size = pkg.stat().st_size
+        for bad, pattern in [((version,pin,size+1),"校验失败"), ((version,"0"*64,size),"校验失败"),
+                             (("2.9.0",pin,size),"架构或版本"), ((version,pin,size),"ARM64")]:
+            with self.assertRaisesRegex(RuntimeError,pattern):
+                m["dae_binary"](self.root,bad)
+
+    def test_inactive_dae_validation_and_rollback(self):
+        m = self.m
+        binary = self.root / "candidate"
+        binary.write_bytes(b"new")
+        dae = self.root / "dae"
+        dae.write_bytes(b"old")
+        config = self.root / "config.dae"
+        config.touch()
+        (self.root / "ty-gateway").mkdir()
+        (self.root / "ty-gateway/managed.dae").touch()
+        m.update(DAE_BIN=dae, DAE_CONFIG=config, UPDATE=self.root/"update",
+                 LOCKS=[self.root / "lock"], validate_dae=Mock(), optional=lambda *a:"active")
+        with self.assertRaises(RuntimeError):
+            m["apply_dae"](binary,"2.1.2")
+        m["optional"] = lambda *a:"inactive"
+        m["validate_dae"].side_effect=[None,RuntimeError("bad config")]
+        with self.assertRaisesRegex(RuntimeError,"bad config"):
+            m["apply_dae"](binary,"2.1.2")
+        self.assertEqual(dae.read_bytes(),b"old")
+        m["validate_dae"].side_effect=None
+        m["apply_dae"](binary,"2.1.2")
+        self.assertEqual(dae.read_bytes(),b"new")
+        self.run.assert_not_called()
 
     def test_exact_release_by_id_and_version(self):
         self.inputs.extend(["2", "1.1.9", "v1.1.9", "0", "", "999", "v1.2.3/other", "v0.0.5"])
@@ -96,7 +245,7 @@ class TestMenu(unittest.TestCase):
             raise OSError
         self.m["page"] = page
         with self.assertRaises(RuntimeError):
-            self.m["dispatch"]("5")
+            self.m["select_release"]("5")
         self.run.assert_not_called()
 
     def test_skip_invalid_tags_missing_packages_and_drafts(self):
@@ -185,7 +334,7 @@ class TestMenu(unittest.TestCase):
         self.assertEqual(self.run.call_count, 1)
 
     def test_no_implicit_action(self):
-        self.inputs.extend(["0", "02AABBCCDD00", "", "0", "no"])
+        self.inputs.extend(["0", "0"])
         for key in ("4", "5", "6", "8", "8; reboot", "", "x"):
             self.m["dispatch"](key)
         self.run.assert_not_called()
@@ -260,9 +409,8 @@ class TestMenu(unittest.TestCase):
     def test_no_vendor_no_guess(self):
         self.m["vendor_values"] = lambda: (None, None)
         self.m["dispatch"]("2")
-        self.inputs.extend(["", "02:aa:bb:cc:dd:01"])
-        with self.assertRaises(RuntimeError):
-            self.m["dispatch"]("4")
+        self.inputs.extend(["", "n"])
+        self.m["dispatch"]("4")
         self.run.assert_not_called()
 
     def test_random_or_mismatch_prevents_enrollment(self):
@@ -272,9 +420,10 @@ class TestMenu(unittest.TestCase):
             self.m["dispatch"]("4")
         self.m["cloned"] = lambda _: None
         self.m["vendor_values"] = lambda: (None, "02AABBCCDD01")
+        self.inputs.append("n")
         with self.assertRaises(RuntimeError):
-            self.m["dispatch"]("5")
-        self.inputs.append("02AABBCCDD00")
+            self.m["dispatch"]("4")
+        self.inputs.append("y")
         self.m["vendor_values"] = lambda: (None, None)
         self.m["install_identity"]()
         self.run.assert_not_called()

@@ -24,10 +24,7 @@ install_ty_oec_menu() {
     echo '""" + hashlib.sha256(menu).hexdigest().encode() + b"""  '"$file" | sha256sum --check --status
     /usr/bin/python3 -I "$file" --help >/dev/null
     chmod 0700 "$file"
-    mv -fT -- "$file" /usr/local/bin/ty-oec
-    trap - EXIT
-    echo 'Installed. Next time run sudo ty-oec'
-    exec /usr/local/bin/ty-oec </dev/tty
+    /usr/bin/python3 -I "$file" --start </dev/tty
 }
 install_ty_oec_menu
 """)

@@ -24,19 +24,22 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 -I scripts/check-oec-menu.py
-      - name: Install in the disposable ARM64 runner and exit the menu twice
+      - name: Cancel fresh setup before writing and reopen maintenance on ARM64
         run: |
           python3 -I scripts/build-oec-menu.py "$RUNNER_TEMP/ty-oec-menu.sh"
           bash -n "$RUNNER_TEMP/ty-oec-menu.sh"
           printf '0\n' | timeout 30 script -qec "cat '$RUNNER_TEMP/ty-oec-menu.sh' | sudo -n bash" /dev/null | tee "$RUNNER_TEMP/menu.log"
-          grep -q '选择操作' "$RUNNER_TEMP/menu.log"
+          grep -q '安装前是否核对' "$RUNNER_TEMP/menu.log"
+          test ! -e /usr/local/bin/ty-oec
+          printf 'm\n0\n' | timeout 30 script -qec "cat '$RUNNER_TEMP/ty-oec-menu.sh' | sudo -n bash" /dev/null | tee "$RUNNER_TEMP/maintenance.log"
+          grep -q '选择操作' "$RUNNER_TEMP/maintenance.log"
           sudo cmp scripts/ty-oec /usr/local/bin/ty-oec
           test "$(stat -c %a /usr/local/bin/ty-oec)" = 700
           printf '0\n' | timeout 30 script -qec 'sudo -n ty-oec' /dev/null
           sha256sum "$RUNNER_TEMP/ty-oec-menu.sh"
   attach:
     needs: test
-    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main' && github.event.before == 'dc6a9d6058d522f4b15d6b389e4ba7bd6d0c5a03'
+    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main' && github.event.before == '7d9895a320610f0e01b93c3ad08bd9c450f5d9b0'
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     permissions:
@@ -55,12 +58,12 @@ jobs:
           pilot = runpy.run_path("scripts/publish-oec-pilot.py")
           gh = pilot["GitHub"](os.environ.pop("GH_TOKEN"))
           payload = runpy.run_path("scripts/build-oec-menu.py")["build"]()
-          expected = "e124def366830ca7ce273929958ed7a5d271b6c06c28fcee5c6bfc1f91dd4594"
+          expected = "d050e9c1c3f78b2bf03cd9c47e8791c183c6dbf4cdc8628353cae8362bdef2b4"
           assert hashlib.sha256(payload).hexdigest() == expected
           rid, name = "releases/486425542", "ty-oec-menu.sh"
           pins = {"bootstrap-oec.sh":"00ca7c32afc59c1477c05bc23618f7376d6f70355676c0c2b2b0d4fd866c9079","dae-linux-arm64-v2.1.1.deb":"e7ecc9600df20163e90b9cab018f522e090996993c971ad0c271fb5b33c3a387","dae-linux-arm64-v2.1.3.deb":"199e4fb7510e5af1f3bc4db6cc5204d6bd87772322a1eb70fbe6d0d992a7ab02","release.json":"9c76162fb0d5c3332eb60cf073e5e25503188d2502333069003014725b6eb813","ty-gateway-oec-overlay.tar.gz":"653dc12cae05efbd75543e7483308bdc57369d07dfd63bf2385bff8def435b96","ty-release-fetch-linux-arm64":"d29b07ea5f4db329a9d19b80403d04ab1430492a6743d78266a55f106fb4e893"}
           assert set(pins) == pilot["ASSETS"]
-          previous = "cee9a68136576d5221dc8a936278bf2248f15e92e77e9139d3eeea71132d252d"
+          previous = "e124def366830ca7ce273929958ed7a5d271b6c06c28fcee5c6bfc1f91dd4594"
           temp, backup = "ty-oec-menu.next.sh", "ty-oec-menu.previous.sh"
           entry = "https://raw.githubusercontent.com/tikkacn/TY-Gateway/main/scripts/install-oec-menu.sh"
           def check():
@@ -73,7 +76,7 @@ jobs:
               assert set(assets) <= {name, temp, backup}
               for n, item in assets.items():
                   assert item["state"] == "uploaded"
-                  if item["id"] == 904021331:
+                  if item["id"] == 904060609:
                       assert n != temp and item["digest"] == "sha256:" + previous
                   else:
                       assert n != backup and item["digest"] == "sha256:" + expected
@@ -108,7 +111,7 @@ jobs:
               assets, _ = check()
               try:
                   if name in assets:
-                      assert backup not in assets and assets[name]["id"] == 904021331
+                      assert backup not in assets and assets[name]["id"] == 904060609
                       rename(assets[name], backup)
                   rename(assets[temp], name)
                   verify(name)
@@ -124,11 +127,11 @@ jobs:
           assert assets[name]["digest"] == "sha256:" + expected and temp not in assets
           if expected not in body:
               body = body[body.index("仅供已登记设备试用。"):]
-              note = (marker + "\n\n在可信的 ARM64 OEC 上安装或更新菜单，之后使用 `sudo ty-oec`。"
-                      "菜单独立于签名安装包，启动时只安装菜单。\n\n"
+              note = (marker + "\n\n在可信的 ARM64 OEC 上运行一键安装向导。以后使用 `sudo ty-oec` 打开维护菜单。"
+                      "已安装 TY 的设备直接进入维护菜单。\n\n"
                       "```bash\ncurl -fsSL " + entry + " | sudo bash\n```\n\n"
-                      "新机选 4 安装最新预览版，5 安装最新正式版，6 按序号或版本号安装指定版本。"
-                      "已安装设备选 11 升级到更高版本。菜单会实时查询 GitHub Releases。\n\n"
+                      "新机先核对 SN 和 MAC，确认不符直接退出。再选 TY 最新正式版、最新预览版或指定版本，最后选 DAE 官方最新正式版或指定版本。"
+                      "最终确认后才安装。第一步输入 m 可直接打开维护菜单，选 4 重新进入安装向导。\n\n"
                       "选 2 只读核对 SN 和 MAC，3 排查重复 MAC，7 做交付检查，8 清理至待激活并关机。"
                       "保留原有 RKDevInfoWriteTool 写号流程。菜单不会写入设备标识。\n\n"
                       "菜单 SHA-256 `" + expected + "`\n\n"
@@ -138,8 +141,8 @@ jobs:
           assets, body = check()
           assert expected in body and assets[name]["digest"] == "sha256:" + expected
           if backup in assets:
-              assert assets[backup]["id"] == 904021331
-              with gh.request("releases/assets/904021331", method="DELETE") as response:
+              assert assets[backup]["id"] == 904060609
+              with gh.request("releases/assets/904060609", method="DELETE") as response:
                   assert response.status == 204
           assert set(check()[0]) == {name}
           PY

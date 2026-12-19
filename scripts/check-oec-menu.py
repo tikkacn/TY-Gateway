@@ -42,3 +42,38 @@ with tempfile.TemporaryDirectory() as tmp:
     del m["BOOTSTRAPS"]["1.0.1"]
     m["prepare_script"](root, by_version["1.0.1"])
     print("Verified project signature, verifier, template and signed artifact for Preview")
+
+# Validate actual official executables on ARM64. The fixture uses a private
+# direct-only policy and temporary paths. No services or live devices.
+import os
+import subprocess
+latest = m["dae_release"](m["dae_api"]("/latest"))
+versions = {row[0]: row for row in m["dae_catalog"]()}
+assert latest and versions[latest[0]] == latest
+print("DAE latest", latest[0], "manual", list(versions))
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    template = Path("scripts/bootstrap-oec.template.sh").read_text()
+    config = root / "config.dae"
+    managed = root / "ty-gateway/managed.dae"
+    managed.parent.mkdir()
+    config.write_text(template.split("<<'DAE_CONFIG'\n")[1].split("\nDAE_CONFIG")[0]
+                      .replace("/etc/dae/", str(root) + "/") + "\n")
+    managed.write_text(template.split("<<'DAE_MANAGED'\n")[1].split("\nDAE_MANAGED")[0] + "\n")
+    for path in (config, managed):
+        path.chmod(0o600)
+    exe = root / "dae"
+    exe.touch()
+    m.update(DAE_BIN=exe, DAE_CONFIG=config, UPDATE=root / "update",
+             LOCKS=[root / "lock"], optional=lambda *a: "inactive")
+    for version in ("2.1.1", "2.1.3", "2.1.2", "2.0.0", "1.1.0"):
+        directory = root / version
+        directory.mkdir()
+        binary = m["dae_binary"](directory, versions[version])
+        if version == "2.1.1":
+            base = root / "base"
+            subprocess.run(["dpkg-deb", "-x", directory / "upstream.deb", base], check=True)
+            os.environ["DAE_LOCATION_ASSET"] = str(base / "usr/share/dae")
+        m["apply_dae"](binary, version)
+        assert m["digest"](exe) == m["digest"](binary)
+        print("Verified ARM64 DAE", version, "with stable geo data")
