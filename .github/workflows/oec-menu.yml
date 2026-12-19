@@ -25,17 +25,17 @@ jobs:
           python3 -I scripts/check-oec-menu.py
       - name: Install in the disposable ARM64 runner and exit the menu twice
         run: |
-          python3 -I scripts/build-oec-menu.py "$RUNNER_TEMP/ty-oec.sh"
-          bash -n "$RUNNER_TEMP/ty-oec.sh"
-          printf '0\n' | timeout 30 script -qec "cat '$RUNNER_TEMP/ty-oec.sh' | sudo -n bash" /dev/null | tee "$RUNNER_TEMP/menu.log"
+          python3 -I scripts/build-oec-menu.py "$RUNNER_TEMP/ty-oec-menu.sh"
+          bash -n "$RUNNER_TEMP/ty-oec-menu.sh"
+          printf '0\n' | timeout 30 script -qec "cat '$RUNNER_TEMP/ty-oec-menu.sh' | sudo -n bash" /dev/null | tee "$RUNNER_TEMP/menu.log"
           grep -q '选择操作' "$RUNNER_TEMP/menu.log"
           sudo cmp scripts/ty-oec /usr/local/bin/ty-oec
           test "$(stat -c %a /usr/local/bin/ty-oec)" = 700
           printf '0\n' | timeout 30 script -qec 'sudo -n ty-oec' /dev/null
-          sha256sum "$RUNNER_TEMP/ty-oec.sh"
+          sha256sum "$RUNNER_TEMP/ty-oec-menu.sh"
   attach:
     needs: test
-    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main' && github.event.before == 'd5162170a3c6639a688d7a0507e5ee33d3e6934e'
+    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main' && github.event.before == 'b53f75ed851ed6635e440df97b20919f4d2c407e'
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     permissions:
@@ -54,9 +54,9 @@ jobs:
           pilot = runpy.run_path("scripts/publish-oec-pilot.py")
           gh = pilot["GitHub"](os.environ.pop("GH_TOKEN"))
           payload = runpy.run_path("scripts/build-oec-menu.py")["build"]()
-          expected = "7f67e88fa7357287d43b9645307384c604b5193769fc5d2f187cc43ea8eb9e84"
+          expected = "cee9a68136576d5221dc8a936278bf2248f15e92e77e9139d3eeea71132d252d"
           assert hashlib.sha256(payload).hexdigest() == expected
-          rid, name = "releases/486425542", "ty-oec.sh"
+          rid, name = "releases/486425542", "ty-oec-menu.sh"
           pins = {"bootstrap-oec.sh":"00ca7c32afc59c1477c05bc23618f7376d6f70355676c0c2b2b0d4fd866c9079","dae-linux-arm64-v2.1.1.deb":"e7ecc9600df20163e90b9cab018f522e090996993c971ad0c271fb5b33c3a387","dae-linux-arm64-v2.1.3.deb":"199e4fb7510e5af1f3bc4db6cc5204d6bd87772322a1eb70fbe6d0d992a7ab02","release.json":"9c76162fb0d5c3332eb60cf073e5e25503188d2502333069003014725b6eb813","ty-gateway-oec-overlay.tar.gz":"653dc12cae05efbd75543e7483308bdc57369d07dfd63bf2385bff8def435b96","ty-release-fetch-linux-arm64":"d29b07ea5f4db329a9d19b80403d04ab1430492a6743d78266a55f106fb4e893"}
           assert set(pins) == pilot["ASSETS"]
           def check():
@@ -67,6 +67,10 @@ jobs:
               assert gh.api("git/ref/tags/v1.0.1")["object"]["sha"] == "0d56d5f621fbaef7d616abaad0b89409c8d31a97"
               assets = {a["name"]: a["digest"] for a in release["assets"]}
               menu = assets.pop(name, None)
+              previous = assets.pop("ty-oec.sh", None)
+              if previous:
+                  assert previous == "sha256:7f67e88fa7357287d43b9645307384c604b5193769fc5d2f187cc43ea8eb9e84"
+                  assert any(a["id"] == 904011397 and a["name"] == "ty-oec.sh" for a in release["assets"])
               assert assets == {n: "sha256:" + pin for n, pin in pins.items()}
               assert menu in (None, "sha256:" + expected)
               return menu, release["body"]
@@ -81,14 +85,23 @@ jobs:
           assert public == payload
           print("Public menu verified", expected)
           marker = "## OEC 中文数字菜单"
-          if marker not in body:
+          if expected not in body:
+              assert body.startswith(marker) and "仅供已登记设备试用。" in body
+              body = body[body.index("仅供已登记设备试用。"):]
               note = (marker + "\n\n在可信的 OEC 上安装菜单，之后使用 `sudo ty-oec`。"
                       "菜单独立于签名安装包，启动时只安装菜单。\n\n"
                       "```bash\ncurl -fsSL " + url + " | sudo bash\n```\n\n"
-                      "选 2 检测写号支持，4 预装新版，7 检查，8 清理到待激活并关机。"
-                      "写号仅限预装前使用，尚未在 OEC 实机验证。\n\n"
+                      "选 2 只读核对 SN 和 MAC，3 排查固定 MAC，4 预装新版，7 检查，8 清理到待激活并关机。"
+                      "保留原有 RKDevInfoWriteTool 写号流程。菜单不会写入设备标识。\n\n"
                       "菜单 SHA-256 `" + expected + "`\n\n"
                       "[菜单和注意事项](https://github.com/tikkacn/TY-Gateway/blob/main/docs/OEC-DAE-PILOT.md)\n\n")
               gh.api(rid, {"body": note + body, "prerelease": True, "make_latest": "false"}, "PATCH")
-          assert marker in check()[1]
+          assert expected in check()[1]
+          # The operator decided to keep Windows provisioning. Withdraw only
+          # the superseded menu, after its read-only replacement is available.
+          if any(a["id"] == 904011397 and a["name"] == "ty-oec.sh" for a in gh.api(rid)["assets"]):
+              with gh.request("releases/assets/904011397", method="DELETE") as response:
+                  assert response.status == 204
+          assert check()[0] == "sha256:" + expected
+          assert len(gh.api(rid)["assets"]) == 7
           PY

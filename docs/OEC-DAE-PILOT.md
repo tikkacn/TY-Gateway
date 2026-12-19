@@ -7,9 +7,9 @@
 在可信的 ARM64 Armbian 交互终端上执行。需要 Python 3、curl 和 sudo。首次运行只把菜单放到 `/usr/local/bin/ty-oec` 并打开菜单。若使用 root 可省略 sudo。菜单作为单独的 Release 附件分发，未包含在 overlay 签名内。以下命令先核对附件摘要。安装软件时仍核对安装脚本、项目公钥和签名包。
 
 ```bash
-curl -fsSL https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/ty-oec.sh -o ty-oec.sh &&
-echo '7f67e88fa7357287d43b9645307384c604b5193769fc5d2f187cc43ea8eb9e84  ty-oec.sh' | sha256sum -c - &&
-sudo bash ty-oec.sh
+curl -fsSL https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/ty-oec-menu.sh -o ty-oec-menu.sh &&
+echo 'cee9a68136576d5221dc8a936278bf2248f15e92e77e9139d3eeea71132d252d  ty-oec-menu.sh' | sha256sum -c - &&
+sudo bash ty-oec-menu.sh
 ```
 
 以后运行 `sudo ty-oec`。菜单不会更改自动更新设置。
@@ -17,8 +17,8 @@ sudo bash ty-oec.sh
 | 选项 | 用途 |
 | --- | --- |
 | 1 | 查看本机版本、凭据是否存在、服务状态和本地管理地址。凭据存在不代表云端在线。 |
-| 2 | 读取设备树 SN、网口实际 MAC 及厂商区字段，检查驱动、主控、分区和写号条件。 |
-| 3 | 预装前写入 SN 或有线 MAC，实验功能。 |
+| 2 | 只读核对设备树 SN、网口实际 MAC 及可读的厂商区值。 |
+| 3 | 排查镜像固定 MAC，核对 RKDevInfoWriteTool 回读的 LAN MAC。 |
 | 4 / 5 | 安装 1.0.1 Preview，分别使用 DAE 2.1.3 / 2.1.1。 |
 | 6 | 安装 1.0.0 正式版和 DAE 2.1.1。 |
 | 7 | 只检查本机交付条件。旧包缺少工具时会从签名包临时加载。 |
@@ -30,15 +30,18 @@ sudo bash ty-oec.sh
 
 已测试完的机器可直接选 7、8。请先在后台核对订阅预绑定，使用局域网直连，详见下方交付说明。原来的 1.0.0 及旧 Preview 均无需为此重装。此菜单不会自动反激活任何设备。
 
-### 关于写号
+### 多台设备使用同一镜像
 
-先选 2。只在未安装过 TY 的自有预装机上使用选项 3。它通过 Rockchip 内核的 `/dev/vendor_storage` 访问 SN 和有线 MAC 两个字段。它不直接写裸盘、OTP、熔丝、芯片 UID 或安全存储区。没有相应接口、厂商数据无法识别、驱动后端有歧义、eMMC 分区布局可疑、网口不匹配或已有 TY 身份时会停止。请保留现有的 Windows Loader 流程作为后备。
+保留原有的 Windows 写号流程。刷完 Armbian 后逐台用 **RKDevInfoWriteTool** 写入各自的 SN、LAN MAC 并回读，记录工具设置和地址。优先使用设备原有的唯一地址。勾选兼容模式时，写入目标可能是 IDB。Linux 驱动读取的 VendorStorage 数据不能证明使用了相同的写入路径。菜单不写入厂商区，也不更改系统 MAC。
 
-首次验证请使用可恢复的样机，先备份系统。用原工具读取记录 SN、LAN MAC 及存储选项，和选项 2 的结果比对。相同的读数仍不足以证明写入路径完全一致。若决定试写，保持供电，使用唯一标识，新 MAC 需为本地管理的单播地址，可以 02 开头。未更改的字段按回车保留。输入 `WRITE 原MAC` 确认后，程序保存原始字段至仅 root 可读的 `/var/lib/ty-oec-identity/pending.json`，再逐项写入并读回。写入不是原子操作，异常时会尝试恢复原值。中断、读回失败或启动后不符时停止部署并保留备份，不要反复写入。
+首次联网前先隔离其他刚刷好、可能重号的设备。同网段的重复 MAC 会导致连接异常，借用其他已登记 MAC 还有误认领风险。不要克隆已激活的系统镜像。
 
-写完重启，再选 2 核对。菜单会阻止同次开机直接预装，重启后需厂商区读回及网口实际 MAC 与目标一致。再用原工具回读两个字段，断电重启后检查设备树 SN、实际 MAC 和主路由 DHCP 租约。若 U-Boot、设备树或 NetworkManager 覆盖厂商区值，系统显示可能不同。通过后在 Cloud 预登记**实际使用的 MAC**，再选 4、5 或 6。TY 认领依据 MAC，软件内部序列号与设备树 SN 分开。不要将含有写号记录的系统直接克隆给其他机器。
+1. 选 2 查看当前有线 MAC、设备树 SN 和可读取的厂商区值。缺少 `/dev/vendor_storage` 时会显示不可读。设备树序列号可能有独立来源，不能单凭它判断写号失败。
+2. 选 3 查看驱动永久地址、网口设备树地址、NetworkManager 当前连接的克隆设置，以及常见启动文件中的固定地址线索。输入原工具回读的 LAN MAC，比对实际使用的地址。永久地址是驱动报告值，系统配置线索也未必生效。单机检查无法证明全网唯一。
+3. 完全断电重启，再核对实际 MAC 和主路由 DHCP 租约。若每台回读值不同而实际 MAC 相同，先检查镜像是否覆盖网口地址。不要急着重复写号或修改已激活设备。可先备份并修正母镜像里明确覆盖 MAC 的配置，再在两台样机上冷启动对照。
+4. 在 Cloud 逐台预登记已核实的唯一 MAC。选 4、5 或 6 预装时输入该 MAC。若输入与实际地址不符、厂商区可读但 MAC 不同，或当前连接使用随机地址，菜单会停止预装。TY 使用 MAC 建立注册身份。系统 SN 和 TY 内部设备码分开核对。
 
-驱动和工具参考 [Firefly RK3566 写号说明](https://wiki.t-firefly.com/zh_CN/ROC-RK3566-PC/faqs.html)、[Rockchip 6.1 接口](https://github.com/rockchip-linux/kernel/blob/develop-6.1/include/uapi/misc/rkflash_vendor_storage.h) 和 [eMMC 驱动](https://github.com/rockchip-linux/kernel/blob/develop-6.1/drivers/soc/rockchip/sdmmc_vendor_storage.c)。这些资料不能证明指定 OEC 镜像已启用相同驱动。写号和交付流程尚需 OEC 实机验证。
+参考 [RKDevInfoWriteTool 说明](https://community.t-firefly.com/docs/tools/production-tool/Device-Info-Write-Tool/rkdev-info-write-tool)、[Rockchip 6.1 接口](https://github.com/rockchip-linux/kernel/blob/develop-6.1/include/uapi/misc/rkflash_vendor_storage.h)、[NetworkManager 有线连接配置](https://networkmanager.dev/docs/api/latest/settings-802-3-ethernet.html)。相同内核版本的不同镜像也可能包含不同驱动。OEC 实机交付、客户现场重新认领及网络转发仍需验证。
 
 ## 发布
 

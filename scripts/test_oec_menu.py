@@ -2,7 +2,6 @@ import contextlib
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
 import runpy
 import struct
@@ -13,7 +12,6 @@ from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 OLD = {1: b"ROCK123", 3: bytes.fromhex("02AABBCCDD00")}
-NEW = {1: b"TYTEST", 3: bytes.fromhex("02AABBCCDD01")}
 
 
 class TestMenu(unittest.TestCase):
@@ -27,10 +25,11 @@ class TestMenu(unittest.TestCase):
         for key in ("BIN", "EXEC", "BOOT", "CACHE", "DT", "NET"):
             m[key] = d / key
             m[key].mkdir()
-        for key in ("FETCH", "KEY", "AGENT", "RK", "FACTORY_HOLD", "INSTALL_LOCK", "BOOT_ID", "RK_STATE"):
+        for key in ("FETCH", "KEY", "AGENT", "RK", "FACTORY_HOLD"):
             m[key] = d / key
-        m["BOOT_ID"].write_text("old-boot")
-        m.update(ask=lambda q: self.inputs.pop(0), run=self.run, live_mac=lambda: "02AABBCCDD00")
+        m.update(ask=lambda q: self.inputs.pop(0), run=self.run, wired=lambda *args: (self.root / "eth0", "02AABBCCDD00"),
+                 cloned=lambda _: None, vendor_values=lambda: ("ROCK123", "02AABBCCDD00"),
+                 BOOT_FILES=(self.root / "armbianEnv.txt",), optional=lambda *args: "")
         silence = contextlib.redirect_stdout(io.StringIO())
         silence.__enter__()
         self.addCleanup(silence.__exit__, None, None, None)
@@ -45,7 +44,7 @@ class TestMenu(unittest.TestCase):
 
     def test_numbered_installs(self):
         self.m["fetch"] = Mock(return_value="bootstrap")
-        self.inputs.extend(["y"] * 3)
+        self.inputs.extend(["02:aa:bb:cc:dd:00", "y"] * 3)
         for key, version, args in (("4", "1.0.1", ["--dae-version", "2.1.3"]),
                                    ("5", "1.0.1", ["--dae-version", "2.1.1"]),
                                    ("6", "1.0.0", [])):
@@ -68,7 +67,7 @@ class TestMenu(unittest.TestCase):
         self.assertEqual(self.run.call_count, 1)
 
     def test_no_implicit_action(self):
-        self.inputs.extend(["", "", "no", ""])
+        self.inputs.extend(["02AABBCCDD00", ""] * 3 + ["no"])
         for key in ("4", "5", "6", "8", "8; reboot", "", "x"):
             self.m["dispatch"](key)
         self.run.assert_not_called()
@@ -112,77 +111,78 @@ class TestMenu(unittest.TestCase):
         m["dispatch"]("9")
         self.run.assert_called_once_with("/usr/bin/python3", "-I", "tool", "2.1.1")
 
-    def test_only_two_fields_and_correct_abi(self):
+    def test_only_read_requests_for_two_fields(self):
         m = self.m
-        memory = OLD.copy()
         def ioctl(fd, cmd, buf, mutable):
             magic, item, length = struct.unpack_from("<IHH", buf)
-            self.assertEqual((magic, fd, mutable), (0x56524551, 42, True))
+            self.assertEqual((magic, fd, mutable, cmd, length), (0x56524551, 42, True, 0x40047601, 128))
             self.assertIn(item, (1, 3))
-            if cmd == 0x40047601:
-                self.assertEqual(length, 128)
-                struct.pack_into("<H", buf, 6, len(memory[item]))
-                buf[8:8+len(memory[item])] = memory[item]
-            else:
-                self.assertEqual(cmd, 0x40047602)
-                memory[item] = bytes(buf[8:8+length])
+            struct.pack_into("<H", buf, 6, len(OLD[item]))
+            buf[8:8+len(OLD[item])] = OLD[item]
             return 0
         with patch("fcntl.ioctl", side_effect=ioctl):
-            m["change_ids"](42, OLD, NEW)
-            self.assertEqual(memory, NEW)
+            for key in OLD:
+                self.assertEqual(m["read_field"](42, key), OLD[key])
             with self.assertRaises(RuntimeError):
-                m["field"](42, 4, b"test")
+                m["read_field"](42, 4)
+        source = (HERE / "ty-oec").read_text()
+        self.assertNotIn("0x40047602", source)
+        self.assertNotIn("O_RDWR", source)
+        self.assertIn("os.open(RK, os.O_RDONLY", source)
 
-    def test_invalid_mac_and_encoding(self):
-        m = self.m
-        for invalid in ("001122334455", "FF1122334455", "02AABB", "invalid"):
-            with self.assertRaises(RuntimeError):
-                m["request_ids"](OLD, "", invalid)
-        self.assertEqual(m["request_ids"](OLD, "TYTEST", "02:aa:bb:cc:dd:01"), NEW)
-        padded = {1: b"ROCK\x00\x00", 3: b"02aabbccdd00"}
-        self.assertEqual(m["request_ids"](padded, "TY", "02aabbccdd01"),
-                         {1: b"TY\x00\x00\x00\x00", 3: b"02AABBCCDD01"})
-        with self.assertRaises(RuntimeError):
-            m["request_ids"](padded, "TOOLONG", "")
-
-    def test_restore_if_second_write_fails(self):
-        memory = OLD.copy()
-        def field(fd, key, value=None):
-            if value is not None:
-                memory[key] = value
-                if value == NEW[3]:
-                    raise OSError
-            return memory[key]
-        self.m["field"] = field
-        with self.assertRaises(RuntimeError):
-            self.m["change_ids"](42, OLD, NEW)
-        self.assertEqual(memory, OLD)
-
-    def test_refuses_existing_device_before_open(self):
-        self.m["AGENT"].mkdir()
-        self.m["vendor"] = Mock()
+    def test_check_rk_tool_mac(self):
+        self.inputs.extend(["02-aa-bb-cc-dd-00", "02:aa:bb:cc:dd:01"])
+        self.m["dispatch"]("2")
+        self.m["dispatch"]("3")
         with self.assertRaises(RuntimeError):
             self.m["dispatch"]("3")
-        self.m["vendor"].assert_not_called()
+        self.run.assert_not_called()
 
-    def test_backup_confirmation_reboot_and_live_mac(self):
-        m = self.m
-        m.update(fresh=lambda: None, emmc=lambda: "cid", vendor=lambda **kwargs: contextlib.nullcontext(42),
-                 read_ids=lambda fd: OLD, change_ids=Mock())
-        self.inputs.extend(["TYTEST", "02AABBCCDD01", "no", "TYTEST", "02AABBCCDD01", "WRITE 02AABBCCDD00"])
-        m["dispatch"]("3")
-        m["change_ids"].assert_not_called()
-        with patch("os.sync"):
-            m["dispatch"]("3")
-        m["change_ids"].assert_called_once_with(42, OLD, NEW)
-        backup = m["RK_STATE"] / "pending.json"
-        self.assertEqual(json.loads(backup.read_text())["original"]["1"], OLD[1].hex())
-        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+    def test_no_vendor_no_guess(self):
+        self.m["vendor_values"] = lambda: (None, None)
+        self.m["dispatch"]("2")
+        self.inputs.append("02:aa:bb:cc:dd:01")
         with self.assertRaises(RuntimeError):
-            m["dispatch"]("4")
-        m["BOOT_ID"].write_text("new-boot")
-        m["read_ids"] = lambda fd: NEW
+            self.m["dispatch"]("4")
+        self.run.assert_not_called()
+
+    def test_random_or_mismatch_prevents_enrollment(self):
+        self.m["cloned"] = lambda _: "random"
         with self.assertRaises(RuntimeError):
-            m["verify_boot"]()
-        m["live_mac"] = lambda: "02AABBCCDD01"
-        m["verify_boot"]()
+            self.m["dispatch"]("4")
+        self.m["cloned"] = lambda _: None
+        self.m["vendor_values"] = lambda: (None, "02AABBCCDD01")
+        with self.assertRaises(RuntimeError):
+            self.m["dispatch"]("5")
+        self.inputs.append("02AABBCCDD00")
+        self.m["vendor_values"] = lambda: (None, None)
+        self.m["install_identity"]()
+        self.run.assert_not_called()
+
+    def test_redacted_boot_settings(self):
+        path = self.m["BOOT_FILES"][0]
+        path.write_text("console=tty1 ethaddr=02:AA:BB:CC:DD:00 key=secret\n"
+                        "extraargs=mac_addr=02-aA-bB-cc-dD-02\n"
+                        "# mac=02AABBCCDD03\n")
+        self.assertEqual(list(self.m["boot_settings"]()), [(path, "02AABBCCDD00"), (path, "02AABBCCDD02")])
+        self.inputs.append("")
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.m["dispatch"]("3")
+        self.assertNotIn("secret", output.getvalue())
+
+    def test_physical_interface_and_no_default_route(self):
+        m = runpy.run_path(str(HERE / "ty-oec"))["main"].__globals__
+        m["NET"] = self.root / "NET"
+        nic = m["NET"] / "eth0"
+        (nic / "device").mkdir(parents=True)
+        (nic / "type").write_text("1")
+        (nic / "address").write_text("02:aa:bb:cc:dd:00\n")
+        with patch("subprocess.check_output", return_value=b"[]"):
+            self.assertEqual(m["wired"](False), (nic, "02AABBCCDD00"))
+            with self.assertRaises(RuntimeError):
+                m["wired"]()
+        with patch("subprocess.check_output", return_value=b'[{"dev":"eth0"}]'):
+            self.assertEqual(m["wired"](), (nic, "02AABBCCDD00"))
+        with patch("subprocess.check_output", return_value=b'[{"dev":"other"}]'):
+            with self.assertRaises(RuntimeError):
+                m["wired"]()

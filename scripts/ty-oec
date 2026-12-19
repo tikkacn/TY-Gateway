@@ -2,15 +2,12 @@
 """TY Gateway OEC local operator menu. No inbound listener or saved Cloud password."""
 import contextlib
 import fcntl
-import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import re
-import stat
-import signal
 import struct
 import subprocess
 import sys
@@ -46,12 +43,9 @@ TOOLS = {
     "ty-dae-switch": "dcb1ec2c369d58d77066875c2a5721a774257c36fe8a0b86bd39d00f841f63aa",
 }
 RK = Path("/dev/vendor_storage")
-RK_STATE = Path("/var/lib/ty-oec-identity")
 NET = Path("/sys/class/net")
 DT = Path("/proc/device-tree")
-BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 FACTORY_HOLD = Path("/run/ty-factory.hold")
-INSTALL_LOCK = Path("/run/ty-gateway-bootstrap.lock")
 
 
 def require(test, reason):
@@ -170,8 +164,7 @@ def install(version, dae):
             "已有安装，重试初始化请选 10，升级请选 11。")
     if retry:
         print("发现中断的预装，请按原软件及 DAE 版本重试。")
-    verify_boot()
-    print("当前有线 MAC", live_mac())
+    install_identity()
     print("联网预装可能自动激活。请先确认已写好 SN 和 MAC，后台已预登记该 MAC。")
     if not consent(f"安装 TY {version}，DAE {dae}"):
         return
@@ -222,229 +215,165 @@ def handoff(check_only):
         raise SystemExit(0)
 
 
-# Rockchip BSP 6.1 include/uapi/misc/rkflash_vendor_storage.h and
-# include/linux/soc/rockchip/rk_vendor_storage.h. No raw block-device access.
+# Rockchip BSP 6.1. Read SN and LAN only, never issue a write ioctl.
 SN, LAN = 1, 3
 MAGIC = 0x56524551
-READ, WRITE = 0x40047601, 0x40047602
+READ = 0x40047601
 SYSDEV = Path("/sys/class/misc/vendor_storage/dev")
+BOOT_FILES = tuple(Path(p) for p in (
+    "/proc/cmdline", "/boot/armbianEnv.txt", "/boot/uEnv.txt",
+    "/boot/extlinux/extlinux.conf", "/boot/boot.cmd", "/etc/network/interfaces"))
+MAC_RE = r"(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}|[0-9a-fA-F]{12}"
 
 
-def field(fd, item, value=None):
+def mac(raw):
+    if not re.fullmatch(MAC_RE, raw):
+        return None
+    value = raw.replace(":", "").replace("-", "").upper()
+    if value == "0" * 12 or int(value[:2], 16) & 1:
+        return None
+    return value
+
+
+def serial(raw):
+    raw = raw.rstrip(b"\0")
+    return raw.decode("ascii") if re.fullmatch(rb"[A-Za-z0-9_.-]{1,64}", raw) else None
+
+
+def read_field(fd, item):
     require(item in (SN, LAN), "仅支持 SN 和有线 MAC。")
     buf = bytearray(136)
-    length = 128 if value is None else len(value)
-    require(0 < length <= 128, "设备标识长度异常。")
-    struct.pack_into("<IHH", buf, 0, MAGIC, item, length)
-    if value is not None:
-        buf[8:8+length] = value
-    rc = fcntl.ioctl(fd, READ if value is None else WRITE, buf, True)
+    struct.pack_into("<IHH", buf, 0, MAGIC, item, 128)
+    rc = fcntl.ioctl(fd, READ, buf, True)
     tag, got, size = struct.unpack_from("<IHH", buf)
-    require(rc == 0 and (tag, got) == (MAGIC, item) and 0 < size < 128, "Rockchip 接口不兼容。")
+    require(rc == 0 and (tag, got) == (MAGIC, item) and 0 < size < 128, "接口数据格式不兼容。")
     return bytes(buf[8:8+size])
 
 
-def read_ids(fd):
-    return {k: field(fd, k) for k in (SN, LAN)}
+def vendor_values():
+    if not RK.is_char_device() or RK.is_symlink() or not SYSDEV.is_file():
+        return None, None
+    try:
+        fd = os.open(RK, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            dev = os.fstat(fd).st_rdev
+            if f"{os.major(dev)}:{os.minor(dev)}" != SYSDEV.read_text().strip():
+                return None, None
+            try:
+                sn = serial(read_field(fd, SN))
+            except (OSError, RuntimeError):
+                sn = None
+            try:
+                address = read_field(fd, LAN)
+                # Single-port binary or ASCII encodings only. Never guess
+                # which address belongs to this port in a multi-MAC blob.
+                lan = mac(address.hex() if len(address) == 6 else address.decode("ascii"))
+            except (OSError, RuntimeError, UnicodeError):
+                lan = None
+            return sn, lan
+        finally:
+            os.close(fd)
+    except OSError:
+        return None, None
 
 
-def decode(ids):
-    sn = ids[SN].rstrip(b"\0")
-    require(re.fullmatch(rb"[A-Za-z0-9_.-]{1,64}", sn) and len(ids[SN]) <= 64,
-            "SN 编码不受支持，请用原厂工具。")
-    lan = ids[LAN]
-    if len(lan) == 6:
-        mac = lan.hex().upper()
-    else:
-        require(re.fullmatch(rb"[0-9A-Fa-f]{12}", lan), "LAN MAC 编码不受支持。")
-        mac = lan.decode("ascii").upper()
-    require(not int(mac[:2], 16) & 1 and mac != "0" * 12, "原 MAC 异常。")
-    return sn.decode("ascii"), mac
-
-
-def request_ids(old, new_sn, new_mac):
-    sn, mac = decode(old)
-    new_sn = new_sn or sn
-    new_mac = re.sub("[:-]", "", new_mac).upper() or mac
-    require(re.fullmatch("[A-Za-z0-9_.-]{1,64}", new_sn), "SN 仅限英文字母、数字、点、横线和下划线。")
-    require(re.fullmatch("[A-F0-9]{12}", new_mac) and
-            (new_mac == mac or int(new_mac[:2], 16) & 3 == 2),
-            "新 MAC 请使用本地管理的单播地址，例如首字节 02。")
-    result = old.copy()
-    if new_sn != sn:
-        if old[SN].endswith(b"\0"):
-            require(len(new_sn) < len(old[SN]), "新 SN 太长，无法保留原字段的结束符。")
-            result[SN] = new_sn.encode().ljust(len(old[SN]), b"\0")
-        else:
-            result[SN] = new_sn.encode()
-    if new_mac != mac:
-        result[LAN] = bytes.fromhex(new_mac) if len(old[LAN]) == 6 else new_mac.encode()
-    return result
-
-
-def live_mac():
+def wired(require_route=True):
     routes = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "show", "default"]))
-    require(len(routes) == 1, "请仅接入一个有线网口。")
-    dev = NET / routes[0]["dev"]
-    require((dev / "device").exists() and not (dev / "wireless").exists()
-            and (dev / "type").read_text().strip() == "1", "默认路由没有使用实体有线网口。")
-    return (dev / "address").read_text().strip().replace(":", "").upper()
-
-
-@contextlib.contextmanager
-def vendor(writable=False):
-    require(RK.is_char_device() and not RK.is_symlink() and SYSDEV.is_file(),
-            "系统未提供 /dev/vendor_storage。请保留 Windows Loader 写号流程。")
-    fd = os.open(RK, (os.O_RDWR if writable else os.O_RDONLY) | os.O_NOFOLLOW)
-    try:
-        dev = os.fstat(fd).st_rdev
-        require(f"{os.major(dev)}:{os.minor(dev)}" == SYSDEV.read_text().strip(),
-                "Rockchip 设备号不匹配。")
-        yield fd
-    finally:
-        os.close(fd)
-
-
-def emmc():
-    compat = (DT / "compatible").read_bytes().split(b"\0")
-    require(any(soc in compat for soc in (b"rockchip,rk3566", b"rockchip,rk3568")),
-            "写号仅接受已识别的 RK3566 / RK3568。")
-    config = Path("/boot") / ("config-" + platform.release())
-    if Path("/proc/config.gz").exists():
-        with gzip.open("/proc/config.gz", "rt") as stream:
-            lines = stream.read().splitlines()
+    ports = [p for p in NET.iterdir() if (p / "device").exists() and not (p / "wireless").exists()
+             and (p / "type").read_text().strip() == "1"]
+    if len(routes) == 1:
+        ports = [p for p in ports if p.name == routes[0].get("dev")]
     else:
-        require(config.is_file(), "无法核实 eMMC 驱动，请使用 Loader。")
-        lines = config.read_text().splitlines()
-    enabled = {ln.split("=")[0] for ln in lines if ln.endswith(("=y", "=m"))}
-    require("CONFIG_ROCKCHIP_MMC_VENDOR_STORAGE" in enabled and
-            not any("CONFIG_ROCKCHIP_" + kind + "_VENDOR_STORAGE" in enabled
-                    for kind in ("RAM", "MTD", "FLASH")), "无法唯一确认 eMMC Vendor Storage 后端。")
-    disks = [p for p in Path("/sys/block").glob("mmcblk*") if re.fullmatch(r"mmcblk\d+", p.name)
-             and (p / "device/type").read_text().strip() == "MMC"]
-    require(len(disks) == 1, "未检测到唯一 eMMC。")
-    disk = disks[0]
-    # The BSP reserves sectors 7168..7679. Reject layouts that could overlap.
-    starts = [int(p.read_text()) for p in disk.glob("mmcblk*p*/start")]
-    require(starts and min(starts) >= 7680, "分区布局不明确或起始位置过早。")
-    return hashlib.sha256((disk / "device/cid").read_bytes()).hexdigest()
+        require(not require_route and not routes, "请仅接入一个有线网口。")
+    require(len(ports) == 1, "请检查默认路由与有线网口。")
+    dev = ports[0]
+    address = mac((dev / "address").read_text().strip())
+    require(address, "未能确认有线网口的实际 MAC。")
+    return dev, address
 
 
-def fresh():
-    require(not any(os.path.lexists(p) for p in (AGENT, BOOT / "state", FETCH, BIN / "ty-gateway-agent",
-            Path("/etc/ty-gateway/agent.env"), Path("/etc/systemd/system/ty-gateway-agent.service"))),
-            "已发现 TY 安装或身份，禁止改号。只在预装前操作。")
-
-
-def show_rk():
-    print("当前系统有线 MAC", live_mac())
-    if (DT / "serial-number").exists():
-        value = (DT / "serial-number").read_bytes().rstrip(b"\0")
-        if re.fullmatch(rb"[A-Za-z0-9_.-]{1,64}", value):
-            print("设备树 SN", value.decode())
-    print("驱动 /dev/vendor_storage", "存在" if RK.is_char_device() else "不可用")
-    with vendor() as fd:
-        sn, mac = decode(read_ids(fd))
-    print("厂商区 SN", sn, "  LAN MAC", mac)
-    if (DT / "serial-number").exists() and (DT / "serial-number").read_bytes().rstrip(b"\0") != sn.encode():
-        print("提示：设备树 SN 和厂商区不同。写号不保证改变系统显示的序列号。")
-    if (RK_STATE / "pending.json").exists():
-        verify_boot()
-        print("已复核重启后的厂商区及实际有线 MAC。")
-    fresh()
-    emmc()
-    require(live_mac() == mac, "实际有线 MAC 与厂商区不一致，请检查 U-Boot、设备树和网络配置。")
-    print("已通过写号前只读检查。实际可写性与重启生效情况仍需在本机核实。")
-
-
-def save_record(name, record):
-    RK_STATE.mkdir(mode=0o700, exist_ok=True)
-    st = RK_STATE.lstat()
-    require(RK_STATE.resolve() == RK_STATE and stat.S_ISDIR(st.st_mode)
-            and st.st_uid == os.geteuid() and not st.st_mode & 0o077, "写号记录目录不安全。")
-    fd, tmp = tempfile.mkstemp(dir=RK_STATE)
-    with os.fdopen(fd, "w") as out:
-        json.dump(record, out)
-        out.flush()
-        os.fsync(out.fileno())
-    os.replace(tmp, RK_STATE / name)
-    os.sync()
-
-
-def verify_boot():
-    pending = RK_STATE / "pending.json"
-    if not os.path.lexists(pending):
-        return
-    record = json.loads(pending.read_text())
-    require(record["boot"] != BOOT_ID.read_text(), "写号后请先重启，再复核和安装。")
-    require(record["disk"] == emmc(), "备份记录不属于当前 eMMC。")
-    with vendor() as fd:
-        current = read_ids(fd)
-    require(current == {int(k): bytes.fromhex(v) for k, v in record["next"].items()}
-            and live_mac() == decode(current)[1],
-            "重启复核未通过，停止预装。请用选项 2 检查，保留原始备份。")
-    # Keep the original backup and recheck the physical NIC on each install attempt.
-
-
-def change_ids(fd, before, after):
-    require(read_ids(fd) == before, "厂商区在确认期间发生变化。")
-    attempted = []
+def optional(*cmd):
     try:
-        for key in (SN, LAN):
-            if before[key] != after[key]:
-                attempted.append(key)
-                field(fd, key, after[key])
-                require(field(fd, key) == after[key], "写后读回不符。")
-        require(read_ids(fd) == after, "写号复核失败。")
-    except BaseException as exc:
-        for key in reversed(attempted):
-            try:
-                field(fd, key, before[key])
-            except Exception:
-                pass
-        raise RuntimeError("写号异常，已尝试恢复。请勿部署，请重启后核对原值和备份。") from exc
+        return subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=8,
+                                       env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}).strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
-def program_rk():
-    fresh()
-    cid = emmc()
-    with vendor() as fd:
-        before = read_ids(fd)
-    sn, mac = decode(before)
-    require(live_mac() == mac, "网口实际 MAC 与厂商区不符，拒绝写入。")
-    require(not os.path.lexists(RK_STATE / "pending.json"), "已有写号记录，禁止覆盖。请先重启复核。")
-    print("实验功能，仅限自己的空白预装机。请先备份系统，保持供电，勿使用其他设备的标识。")
-    print("原 SN", sn, "   原 MAC", mac)
-    after = request_ids(before, ask("新 SN，回车保留"), ask("新 LAN MAC，回车保留"))
-    if after == before:
+def cloned(nic):
+    uid = optional("nmcli", "-g", "GENERAL.CON-UUID", "device", "show", nic)
+    if not re.fullmatch(r"[a-fA-F0-9-]{36}", uid):
+        return None
+    value = optional("nmcli", "--escape", "no", "-g", "802-3-ethernet.cloned-mac-address",
+                     "connection", "show", "uuid", uid)
+    return value if value in ("permanent", "preserve", "stable", "random") else mac(value)
+
+
+def boot_settings():
+    # Only show extracted MAC addresses. Kernel commands and network profiles
+    # may contain unrelated secrets.
+    pattern = re.compile(r"(?:^|[\s.=\"'])(?:eth\d*addr|eth\d*_?mac|mac(?:_?addr(?:ess)?)?|"
+                         r"hwaddress\s+ether)\s*(?:=|\s)\s*[\"']?(" + MAC_RE + r")(?![a-f0-9:-])", re.I)
+    for path in BOOT_FILES:
+        if not path.is_file():
+            continue
+        for line in path.read_text(errors="replace").splitlines():
+            for match in pattern.finditer(line.split("#", 1)[0]):
+                value = mac(match.group(1))
+                if value:
+                    yield path, value
+
+
+def show_rk(diagnose=False):
+    dev, active = wired(False)
+    sn, stored = vendor_values()
+    dt_sn = DT / "serial-number"
+    print("当前网口", dev.name, "   实际 MAC", active)
+    print("设备树 SN", (serial(dt_sn.read_bytes()) if dt_sn.is_file() else None) or "不可读")
+    print("厂商区 SN", sn or "不可读", "   厂商区 LAN MAC", stored or "不可读")
+    if stored and stored != active:
+        print("警告：厂商区与实际 MAC 不同。请先查明覆盖来源，不要预装。")
+    if not diagnose:
         return
-    print("拟写入 SN 与 MAC", *decode(after))
-    if ask("确认永久写入，请键入 WRITE 加空格和上面显示的原 MAC") != "WRITE " + mac:
-        return
-    with INSTALL_LOCK.open("a+b") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fresh()
-        require(emmc() == cid and live_mac() == mac, "硬件在确认期间发生变化。")
-        require(not os.path.lexists(RK_STATE / "pending.json"), "已有写号记录。")
-        def encoded(ids):
-            return {k: v.hex() for k, v in ids.items()}
-        with vendor(writable=True) as fd:
-            save_record("pending.json", {"boot": BOOT_ID.read_text(), "disk": cid,
-                        "original": encoded(before), "next": encoded(after)})
-            print("原值已保存至", RK_STATE / "pending.json", flush=True)
-            previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
-            try:
-                change_ids(fd, before, after)
-            finally:
-                signal.signal(signal.SIGHUP, previous)
-    print("已写入并读回匹配。请重启，再运行 sudo ty-oec 选 2 复核，确认新 MAC 后再预装。")
+    permanent = optional("ethtool", "-P", dev.name)
+    print("驱动报告的永久 MAC", (mac(permanent.split()[-1]) if permanent else None) or "不可读")
+    for name in ("mac-address", "local-mac-address"):
+        path = dev / "device/of_node" / name
+        if path.is_file():
+            print("设备树", name, mac(path.read_bytes().hex()) or "未提供有效地址")
+    policy = cloned(dev.name)
+    print("NetworkManager 当前连接的克隆 MAC 设置", policy or "未指定或不可读")
+    if policy and mac(policy):
+        print("当前网络连接指定了固定 MAC，请检查是否由相同镜像复制而来。")
+    if policy == "random":
+        print("当前使用随机地址，不适合作为长期设备身份。")
+    for path, address in boot_settings():
+        print("可能的固定地址配置", path, address)
+    expected = ask("可输入 RKDevInfoWriteTool 回读的 LAN MAC 进行核对，回车跳过")
+    if expected:
+        require(mac(expected) == active, "工具回读的 LAN MAC 与当前网口不符。请勿激活。")
+        print("与当前网口相符。请在断电重启后再查一次，并核对主路由租约。")
+    print("本机检查无法证明其他 OEC 的 MAC 唯一，请逐台比对。")
+
+
+def install_identity():
+    dev, actual = wired()
+    _, stored = vendor_values()
+    print("将用于 TY 注册的有线 MAC", actual)
+    require(not stored or stored == actual, "厂商区与运行中的 MAC 不同，请先选 3 查明原因。")
+    policy = cloned(dev.name)
+    require(policy != "random", "NetworkManager 启用了随机 MAC，请先处理。")
+    if policy and mac(policy):
+        print("检测到网口固定 MAC 设置，请务必核对目标机的唯一地址。")
+    expected = ask("输入此机写号后预登记的 LAN MAC，回车取消")
+    require(mac(expected) == actual, "未确认目标 MAC，没有执行安装。")
 
 
 MENU = """
   TY Gateway    OEC 管理菜单
 
-  1  查看设备和服务状态       2  检测 SN、MAC 和写号支持
-  3  写入 SN / 有线 MAC       仅预装前可用，实验功能
+  1  查看设备和服务状态       2  只读核对 SN 和 MAC
+  3  排查固定 MAC             对照写号工具回读值
 
   4  安装 1.0.1 Preview      DAE 2.1.3
   5  安装 1.0.1 Preview      DAE 2.1.1
@@ -464,16 +393,14 @@ def dispatch(choice):
     if choice == "1":
         status()
         return
-    if choice == "2":
-        show_rk()
+    if choice in ("2", "3"):
+        show_rk(choice == "3")
         return
     if FACTORY_HOLD.exists() and not (BOOT / "factory.pending").exists():
         raise RuntimeError("本机封装完成，请关机后交付。")
     if (BOOT / "factory.pending").exists():
         require(choice in ("7", "8"), "设备正在封装。请检查状态，完成后关机。")
-    if choice == "3":
-        program_rk()
-    elif choice in ("4", "5", "6"):
+    if choice in ("4", "5", "6"):
         install("1.0.0" if choice == "6" else "1.0.1", "2.1.3" if choice == "4" else "2.1.1")
     elif choice in ("7", "8"):
         handoff(choice == "7")
