@@ -39,11 +39,22 @@ def upload(route, file):
     check(result["state"] == "uploaded" and not verify_files([file], [result]), "Upload mismatch")
 
 
+def release_tag(state):
+    # GitHub can replace an unpublished draft tag with an untagged-… placeholder.
+    tag = state["tag_name"]
+    if state["draft"] and re.fullmatch(r"untagged-[a-f0-9]+", tag):
+        title = re.fullmatch(r"(v[0-9]+\.[0-9]+\.[0-9]+) (Preview|Stable)", state["name"])
+        check(title and state["author"]["login"] == "github-actions[bot]" and
+              (title[2] == "Preview") == state["prerelease"], "Unrecognized draft")
+        return title[1]
+    return tag
+
+
 def observe(route, tag, files, draft):
     for delay in (0, 1, 2, 4, 8):
         time.sleep(delay)
         state = api(route)
-        check(state["tag_name"] == tag, "Release tag changed")
+        check(release_tag(state) == tag, "Release tag changed")
         if state["draft"] == draft and not verify_files(files, state["assets"]):
             return state
     raise RuntimeError("Incomplete release: " + tag)
@@ -71,7 +82,9 @@ def copy(folder, tag_sha):
     check(menu.is_file() and snap["sha"](menu) == menu.stem, "Incorrect distribution launcher")
     current = folder / snap["MENU"]
     current.write_bytes(menu.read_bytes())
-    existing = {r["tag_name"]: r for r in api("/releases?per_page=100")}
+    releases = api("/releases?per_page=100")
+    existing = {release_tag(r): r for r in releases}
+    check(len(existing) == len(releases), "Duplicate release")
     check(set(existing) <= {r["tag_name"] for r in lock["releases"]}, "Unrelated releases found")
     for row in reversed(lock["releases"]):
         tag = row["tag_name"]
@@ -85,21 +98,19 @@ def copy(folder, tag_sha):
                          draft=True, prerelease=pilot, name=tag + (" Preview" if pilot else " Stable"),
                          body="使用仓库首页的安装向导。历史安装器请配合本地安装包使用。")
         route = "/releases/" + str(found["id"])
-        check(found["tag_name"] == tag and found["prerelease"] == pilot, "Channel mismatch")
+        check(release_tag(found) == tag and found["prerelease"] == pilot, "Channel mismatch")
         missing = verify_files(files, found["assets"])
         if found["draft"]:
-            if found["target_commitish"] != tag_sha:
-                # Resume only the known, empty initial draft after the workflow fix.
-                check(found["id"] == 488836407 and tag == "v0.8.0" and not found["assets"]
-                      and found["target_commitish"] == "cc94a36a3490fc371d7fe6a08de4b0b4a592dc63",
-                      "Unexpected draft target")
-                found = edit(route, "PATCH", target_commitish=tag_sha)
-                check(found["draft"] and found["target_commitish"] == tag_sha, "Draft target changed")
+            previous = found["target_commitish"]
+            check(previous == tag_sha or (found["id"] == 488836407 and tag == "v0.8.0"
+                  and previous == "778b28f95d7960deb2047ef8c9a5a142d019a0b4"),
+                  "Unexpected draft target")
             for file in missing:
                 upload(route, file)
             ready = observe(route, tag, files, True)
-            check(ready["prerelease"] == pilot and ready["target_commitish"] == tag_sha, "Draft changed")
-            edit(route, "PATCH", draft=False, prerelease=pilot, make_latest=str(not pilot).lower())
+            check(ready["prerelease"] == pilot and ready["target_commitish"] == previous, "Draft changed")
+            edit(route, "PATCH", tag_name=tag, target_commitish=tag_sha, draft=False,
+                 prerelease=pilot, make_latest=str(not pilot).lower())
         else:
             check(not missing, "Incomplete public release")
         result = observe(route, tag, files, False)
