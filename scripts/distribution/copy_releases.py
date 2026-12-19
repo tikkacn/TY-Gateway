@@ -7,6 +7,8 @@ import re
 import runpy
 import subprocess
 import tempfile
+import time
+from urllib.request import Request, urlopen
 
 snap = runpy.run_path(str(Path(__file__).with_name("snapshot.py")))
 repo, check, lock = snap["PUBLIC"], snap["check"], snap["LOCK"]
@@ -18,6 +20,33 @@ def gh(*args):
 
 def api(endpoint):
     return json.loads(gh("api", "repos/" + repo + endpoint))
+
+
+def edit(endpoint, method, **data):
+    result = subprocess.check_output(["gh", "api", "--method", method, "repos/" + repo + endpoint,
+                                      "--input", "-"], input=json.dumps(data).encode())
+    return json.loads(result)
+
+
+def upload(route, file):
+    check(re.fullmatch(r"/releases/[0-9]+", route) and file.name in snap["ALLOWED"], "Invalid upload")
+    url = "https://uploads.github.com/repos/" + repo + route + "/assets?name=" + file.name
+    req = Request(url, data=file.read_bytes(), method="POST",
+                  headers={"Content-Type":"application/octet-stream"})
+    req.add_unredirected_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])
+    with urlopen(req, timeout=150) as response:
+        result = json.load(response)
+    check(result["state"] == "uploaded" and not verify_files([file], [result]), "Upload mismatch")
+
+
+def observe(route, tag, files, draft):
+    for delay in (0, 1, 2, 4, 8):
+        time.sleep(delay)
+        state = api(route)
+        check(state["tag_name"] == tag, "Release tag changed")
+        if state["draft"] == draft and not verify_files(files, state["assets"]):
+            return state
+    raise RuntimeError("Incomplete release: " + tag)
 
 
 def verify_files(files, uploaded):
@@ -48,28 +77,33 @@ def copy(folder, tag_sha):
         tag = row["tag_name"]
         pilot = row["prerelease"]
         files = [current if a["name"] == snap["MENU"] else folder / tag / a["name"] for a in row["assets"]]
-        if tag not in existing:
-            title = tag + (" Preview" if pilot else " Stable")
-            gh("release","create",tag,"--repo",repo,"--target",tag_sha,"--draft","--title",title,
-               "--notes","使用仓库首页的安装向导。历史安装器请配合本地安装包使用。",
-               *(["--prerelease"] if pilot else []))
-            existing = {r["tag_name"]: r for r in api("/releases?per_page=100")}
-        found = existing[tag]
+        if tag in existing:
+            found = existing[tag]
+        else:
+            # Consume the POST result directly. The list endpoint can lag.
+            found = edit("/releases", "POST", tag_name=tag, target_commitish=tag_sha,
+                         draft=True, prerelease=pilot, name=tag + (" Preview" if pilot else " Stable"),
+                         body="使用仓库首页的安装向导。历史安装器请配合本地安装包使用。")
         route = "/releases/" + str(found["id"])
-        check(found["prerelease"] == pilot, "Channel mismatch")
+        check(found["tag_name"] == tag and found["prerelease"] == pilot, "Channel mismatch")
         missing = verify_files(files, found["assets"])
         if found["draft"]:
-            check(found["target_commitish"] == tag_sha, "Unexpected draft target")
-            if missing:
-                gh("release","upload",tag,*[str(p) for p in missing],"--repo",repo)
-            check(not verify_files(files, api(route)["assets"]), "Incomplete draft")
-            gh("api","--method","PATCH","repos/" + repo + route,"-F","draft=false",
-               "-F","prerelease=" + str(pilot).lower(),"-f","make_latest=" + str(not pilot).lower())
+            if found["target_commitish"] != tag_sha:
+                # Resume only the known, empty initial draft after the workflow fix.
+                check(found["id"] == 488836407 and tag == "v0.8.0" and not found["assets"]
+                      and found["target_commitish"] == "cc94a36a3490fc371d7fe6a08de4b0b4a592dc63",
+                      "Unexpected draft target")
+                found = edit(route, "PATCH", target_commitish=tag_sha)
+                check(found["draft"] and found["target_commitish"] == tag_sha, "Draft target changed")
+            for file in missing:
+                upload(route, file)
+            ready = observe(route, tag, files, True)
+            check(ready["prerelease"] == pilot and ready["target_commitish"] == tag_sha, "Draft changed")
+            edit(route, "PATCH", draft=False, prerelease=pilot, make_latest=str(not pilot).lower())
         else:
             check(not missing, "Incomplete public release")
-        result = api(route)
-        check(not result["draft"] and result["prerelease"] == pilot and
-              not verify_files(files,result["assets"]), "Public release mismatch")
+        result = observe(route, tag, files, False)
+        check(result["prerelease"] == pilot, "Public release mismatch")
         print("Verified",tag,len(files),"public assets",flush=True)
     check(api("/releases/latest")["tag_name"] == "v1.0.0", "Latest must remain v1.0.0")
 
