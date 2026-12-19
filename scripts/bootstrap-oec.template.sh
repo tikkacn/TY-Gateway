@@ -9,7 +9,7 @@ channel='@RELEASE_CHANNEL@'
 fetch_sha256='@FETCH_SHA256@'
 public_key_base64='@PUBLIC_KEY_BASE64@'
 public_key_sha256='78756e159ec392b52b146b049db79b0d94848ee10359841f58877aad192f1a3f'
-github_release_url="https://github.com/tikkacn/TY-Gateway/releases/download/v${release_version}"
+github_release_url="https://github.com/tikkacn/TY-Gateway-Releases/releases/download/v${release_version}"
 r2_release_url='@R2_RELEASE_URL@'
 r2_fetch_url='@R2_FETCH_URL@'
 dae_version='2.1.1'
@@ -204,6 +204,8 @@ printf '%s  %s\n' "$public_key_sha256" "$work_dir/release-public.pem" | sha256su
 fetch="$work_dir/ty-release-fetch-linux-arm64"
 dae_deb="$work_dir/dae-linux-arm64-v${dae_version}.deb"
 
+# Default to the R2 copy. Only network/HTTP failures can try the second URL.
+# Byte and signature checks below are mandatory regardless of transport.
 download_exact() {
   local primary="$1" backup="$2" target="$3"
   if curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
@@ -232,9 +234,9 @@ if [[ -n "$package_dir" ]]; then
   cp -- "$package_dir/release.json" "$bundle"
   cp -- "$package_dir/ty-gateway-oec-overlay.tar.gz" "$artifact"
 else
-  download_exact "$github_release_url/ty-release-fetch-linux-arm64" "$r2_fetch_url" "$fetch"
-  download_exact "$github_release_url/release.json" "$r2_release_url/$channel/release.json" "$bundle"
-  download_exact "$github_release_url/ty-gateway-oec-overlay.tar.gz" "$r2_release_url/ty-gateway-oec-overlay.tar.gz" "$artifact"
+  download_exact "$r2_fetch_url" "$github_release_url/ty-release-fetch-linux-arm64" "$fetch"
+  download_exact "$r2_release_url/$channel/release.json" "$github_release_url/release.json" "$bundle"
+  download_exact "$r2_release_url/ty-gateway-oec-overlay.tar.gz" "$github_release_url/ty-gateway-oec-overlay.tar.gz" "$artifact"
 fi
 printf '%s  %s\n' "$fetch_sha256" "$fetch" | sha256sum --check --status || {
   echo 'TY Gateway verifier hash mismatch; no downloaded code was executed.' >&2; exit 2;
@@ -271,7 +273,7 @@ if [[ "$channel" == pilot ]]; then
     for v in 2.1.1 2.1.3; do
       name="dae-linux-arm64-v${v}.deb"
       echo "Downloading DAE $v for offline recovery..."
-      download_exact "https://github.com/daeuniverse/dae/releases/download/v${v}/dae-linux-arm64.deb" \
+      download_exact "$r2_release_url/$name" \
         "$github_release_url/$name" "$work_dir/$name"
     done
   fi
@@ -285,7 +287,7 @@ else
     dae_r2_url="$r2_release_url/dae-linux-arm64-v${dae_version}.deb"
   fi
   if [[ -z "$package_dir" ]]; then
-    download_exact "$dae_url" "$dae_r2_url" "$dae_deb"
+    download_exact "$dae_r2_url" "$github_release_url/dae-linux-arm64-v2.1.1.deb" "$dae_deb"
   else
     local_deb="$package_dir/dae-linux-arm64-v2.1.1.deb"
     [[ -f "$local_deb" && ! -L "$local_deb" ]] || { echo 'Missing DAE package.' >&2; exit 2; }

@@ -23,7 +23,12 @@ BOOT = Path("/var/lib/ty-gateway-bootstrap")
 CACHE = Path("/var/lib/ty-gateway-dae")
 KEY = Path("/etc/ty-gateway/release-public.pem")
 FETCH = BIN / "ty-release-fetch"
-BASE = "https://github.com/tikkacn/TY-Gateway/releases/download/"
+R2 = "https://oec.uutec.net"
+RELEASE_REPO = "tikkacn/TY-Gateway-Releases"
+BASE = "https://github.com/" + RELEASE_REPO + "/releases/download/"
+# During cutover only. Old public versions are individually pinned, never trust
+# an arbitrary private-repository redirect or send an access token to a box.
+LEGACY = "https://github.com/tikkacn/TY-Gateway/releases/download/"
 KEY_HASH = "78756e159ec392b52b146b049db79b0d94848ee10359841f58877aad192f1a3f"
 BOOTSTRAPS = {
     "0.8.14": "b17ae7d9334c30f107b9d2694dcc5bac11ac272df7411035490e4b53bef4a8e6",
@@ -105,7 +110,7 @@ def run(*args):
 
 # GitHub determines the guest-visible list, never the signing key or an
 # arbitrary download URL. The project uses numeric X.Y.Z with a separate channel.
-API = "https://api.github.com/repos/tikkacn/TY-Gateway/releases"
+API = "https://api.github.com/repos/" + RELEASE_REPO + "/releases"
 PUB = b"""-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAFKXVtbn5xBRUdVM9k/xrP4LQ7bdSsPM0TLmdCiKBgU0=
 -----END PUBLIC KEY-----
@@ -123,22 +128,46 @@ def parts(version):
     return tuple(map(int, version.split(".")))
 
 
-def page(number):
+def page(number, api=API):
     raw = subprocess.check_output([*CURL, "--max-time", "30", "--max-filesize", str(16 << 20),
                                    "-H", "Accept: application/vnd.github+json",
-                                   f"{API}?per_page=100&page={number}"])
+                                   f"{api}?per_page=100&page={number}"])
     data = json.loads(raw)
     require(isinstance(data, list), "GitHub 版本目录不可用。")
     return data
 
 
 def catalog():
+    print("正在查询 TY 版本目录…", flush=True)
+    try:
+        raw = subprocess.check_output([*CURL, "--max-time", "15", "--retry", "0",
+                                       "--max-filesize", str(4 << 20), R2 + "/dist/v1/catalog.json"],
+                                      stderr=subprocess.DEVNULL)
+    except subprocess.CalledProcessError as error:
+        if error.returncode not in NETWORK_ERRORS:
+            raise
+    else:
+        data = json.loads(raw)
+        require(isinstance(data, list) and data, "R2 目录格式无效，停止安装。")
+        return read_catalog(lambda n: data[(n-1)*100:n*100])
+    print("R2 暂不可用，改用 GitHub 发布源。")
+    try:
+        return read_catalog(page)
+    except subprocess.CalledProcessError as error:
+        if error.returncode not in NETWORK_ERRORS:
+            raise
+        print("独立发布源暂不可用，尝试已固定摘要的历史版本。")
+        old = "https://api.github.com/repos/tikkacn/TY-Gateway/releases"
+        return [row for row in read_catalog(lambda n: page(n, old))
+                if BOOTSTRAPS.get(row[0]) == row[2][SCRIPT]]
+
+
+def read_catalog(reader):
     found = {}
-    print("正在查询 GitHub Releases…", flush=True)
     for number in range(1, 101):
         try:
-            rows = page(number)
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            rows = reader(number)
+        except (ValueError, OSError) as error:
             raise RuntimeError("无法取得完整版本目录，请检查网络或稍后重试。未选择任何版本。") from error
         for item in rows:
             tag = item.get("tag_name", "")
@@ -195,17 +224,67 @@ def select_release(choice, newer_than=None):
     raise RuntimeError("没有这个版本，请从列表选择。")
 
 
+# Only transport failures (including missing objects) can select another
+# mirror. A successful response with unexpected content always stops the job.
+NETWORK_ERRORS = {5, 6, 7, 16, 18, 22, 28, 35, 52, 55, 56, 92}
+
+
+def asset_key(version, name):
+    if name == OVERLAY:
+        return f"releases/{version}/{name}"
+    return f"dist/v1/{version}/{name}"
+
+
+def mirrored_file(directory, version, name, pin):
+    require(re.fullmatch(VERSION, version) and (name in REQUIRED or
+            re.fullmatch("dae-linux-arm64-v" + VERSION + r"\.deb", name))
+            and re.fullmatch("[a-f0-9]{64}", pin), "发行文件名、版本或摘要错误。")
+    target = directory / name
+    limit = 512 << 20 if name == OVERLAY else (1 << 20 if name in (SCRIPT, "release.json") else 96 << 20)
+    urls = [R2 + "/" + asset_key(version, name), BASE + "v" + version + "/" + name]
+    if version in BOOTSTRAPS:
+        urls.append(LEGACY + "v" + version + "/" + name)
+    print("下载并校验", name, flush=True)
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        partial = Path(tmp) / name
+        for url in urls:
+            try:
+                run(*CURL, "--retry", "0", "--speed-time", "20", "--speed-limit", "512",
+                    "--max-time", "300", "--max-filesize", str(limit), "-o", partial, url)
+            except subprocess.CalledProcessError as error:
+                if error.returncode not in NETWORK_ERRORS:
+                    raise
+                partial.unlink(missing_ok=True)
+                continue
+            require(digest(partial) == pin, name + " 摘要不符，停止操作。")
+            os.replace(partial, target)
+            return target
+    raise RuntimeError(name + " 所有下载源均不可用。")
+
+
 def get_asset(directory, row, name):
     version, _, assets = row
-    require(re.fullmatch(VERSION, version) and name in assets and Path(name).name == name,
-            "发行文件名或版本错误。")
-    dst = directory / name
-    print("下载并校验", name, flush=True)
-    limit = 512 << 20 if name == OVERLAY else (1 << 20 if name in (SCRIPT, "release.json") else 96 << 20)
-    run(*CURL, "--max-time", "300", "--max-filesize", str(limit), "-o", dst,
-        BASE + "v" + version + "/" + name)
-    require(digest(dst) == assets[name], name + " 摘要不符，停止操作。")
-    return dst
+    require(name in assets, "该版本没有所需的发行文件。")
+    return mirrored_file(directory, version, name, assets[name])
+
+
+def local_kit(directory, row, source):
+    # Archived installers point to the original GitHub repository. Supply
+    # their exact local kit instead of changing verified shell code.
+    require("--package-dir)" in source, "当前安装器不支持本地安装包，请更新菜单。")
+    for name in ("release.json", OVERLAY, VERIFIER):
+        if digest(directory / name) != row[2][name]:
+            get_asset(directory, row, name)
+    debs = [k for k in row[2] if k.endswith(".deb")]
+    if debs:
+        for name in debs:
+            get_asset(directory, row, name)
+    else:
+        # 0.8.x gets its pinned default from the compatible stable kit.
+        name = "dae-linux-arm64-v2.1.1.deb"
+        fetch(directory, name, "1.0.0")
+        os.link(directory / name, directory / "dae-linux-arm64.deb")
+    return ["--package-dir", directory]
 
 
 def verify_bundle(directory, row):
@@ -257,7 +336,7 @@ def template_hash(source, row):
         "public_key_base64": (base64.b64encode(PUB).decode(), "PUBLIC_KEY_BASE64"),
     }
     r2 = "https://oec.uutec.net"
-    mirror = channel == "stable" and "r2_release_url=''" not in source.splitlines()
+    mirror = "r2_release_url=''" not in source.splitlines()
     values["r2_release_url"] = (f"{r2}/releases/{version}" if mirror else "", "R2_RELEASE_URL")
     values["r2_fetch_url"] = (f"{r2}/bootstrap/{version}/{VERIFIER}" if mirror else "", "R2_FETCH_URL")
     lines = source.split("\n")
@@ -459,13 +538,7 @@ def apply_dae(binary, version):
 # Fixed, independently pinned fallback tools for already-installed boxes.
 def fetch(directory, name, version="1.0.1"):
     expected = BOOTSTRAPS[version] if name == "bootstrap-oec.sh" else PINS[name]
-    dst = directory / name
-    print("下载并检查", name, flush=True)
-    run("curl", "--disable", "-fSL", "--proto", "=https", "--proto-redir", "=https",
-        "--connect-timeout", "12", "--max-time", "300", "--retry", "2", "--max-filesize",
-        str(96 << 20), "-o", dst, BASE + "v" + version + "/" + name)
-    require(digest(dst) == expected, name + " 校验不符，已停止。请检查下载缓存或菜单版本。")
-    return dst
+    return mirrored_file(directory, version, name, expected)
 
 
 def installed():
@@ -639,12 +712,7 @@ def install(on_confirm=None):
         if not native:
             print("先核验所选 DAE，再由原安装器部署基础版本，最后切换并校验。")
             binary = dae_binary(directory, dae)
-        if (directory / OVERLAY).exists() and "--package-dir)" in source:
-            debs = sorted(n for n in row[2] if n.endswith(".deb"))
-            if debs:
-                for asset in [VERIFIER, *debs]:
-                    get_asset(directory, row, asset)
-                options.extend(["--package-dir", directory])
+        options.extend(local_kit(directory, row, source))
         require(identity_snapshot() == identity, "网口、MAC 或 SN 已变化，已退出安装。")
         pending = False
         try:

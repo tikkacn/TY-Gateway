@@ -64,27 +64,24 @@ class PublisherTests(unittest.TestCase):
             "signature": "signature-is-verified-by-go-tool-before-publish",
         }).encode()
 
-    def test_pilot_bootstrap_is_github_only_while_stable_can_use_r2_fallback(self):
+    def test_pilot_and_stable_use_the_distribution_repository(self):
         pilot = publisher.render_bootstrap(self.manifest, b"public-key", b"verifier")
-        self.assertIn(b'github_release_url="https://github.com/tikkacn/TY-Gateway/releases/download/v${release_version}"', pilot)
-        self.assertNotIn(b"oec.uutec.net", pilot)
+        self.assertIn(b'github_release_url="https://github.com/tikkacn/TY-Gateway-Releases/releases/download/v${release_version}"', pilot)
+        self.assertIn(b"https://oec.uutec.net/releases/0.7.0", pilot)
         stable = publisher.render_bootstrap(dict(self.manifest, channel="stable"), b"public-key", b"verifier")
         self.assertIn(b"https://oec.uutec.net/releases/0.7.0", stable)
         self.assertIn(b"https://oec.uutec.net/bootstrap/0.7.0/ty-release-fetch-linux-arm64", stable)
-        self.assertIn(b'download_exact "$dae_url" "$dae_r2_url" "$dae_deb"', stable)
+        self.assertIn(b'download_exact "$dae_r2_url" "$github_release_url/dae-linux-arm64-v2.1.1.deb" "$dae_deb"', stable)
         self.assertIn(b'dae_r2_url="$r2_release_url/dae-linux-arm64-v${dae_version}.deb"', stable)
 
-    def test_local_bootstrap_preparer_defaults_to_github_only_and_reserves_r2_for_stable(self):
+    def test_local_bootstrap_always_has_two_sources(self):
         template = bootstrap_preparer.TEMPLATE.read_text(encoding="utf-8")
         pilot = bootstrap_preparer.render_bootstrap_template(
             template, self.manifest, "a" * 64, b"public-key"
         )
-        self.assertIn('github_release_url="https://github.com/tikkacn/TY-Gateway/releases/download/v${release_version}"', pilot)
-        self.assertNotIn("oec.uutec.net", pilot)
-        with self.assertRaisesRegex(ValueError, "stable releases"):
-            bootstrap_preparer.render_bootstrap_template(
-                template, self.manifest, "a" * 64, b"public-key", enable_r2_fallback=True
-            )
+        self.assertIn('github_release_url="https://github.com/tikkacn/TY-Gateway-Releases/releases/download/v${release_version}"', pilot)
+        self.assertIn("https://oec.uutec.net/releases/0.7.0", pilot)
+        self.assertIn('download_exact "$r2_fetch_url" "$github_release_url/', pilot)
         stable = bootstrap_preparer.render_bootstrap_template(
             template, dict(self.manifest, channel="stable"), "a" * 64, b"public-key",
             enable_r2_fallback=True,

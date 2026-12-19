@@ -42,6 +42,8 @@ class TestMenu(unittest.TestCase):
         self.original = runpy.run_path(str(HERE / "ty-oec"))["main"].__globals__
         m.update(page=lambda _: [release("1.1.9"), release("0.8.14", True), release("1.1.10", True)],
                  prepare_script=Mock(return_value=("bootstrap", "--dae-version)")), remember_install=Mock())
+        m["catalog"] = lambda: m["read_catalog"](m["page"])
+        m["local_kit"] = Mock(return_value=[])
         silence = contextlib.redirect_stdout(io.StringIO())
         silence.__enter__()
         self.addCleanup(silence.__exit__, None, None, None)

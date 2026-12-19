@@ -39,7 +39,7 @@ func NewMirroredDownloader(key ed25519.PublicKey, githubRepo string) (*MirroredD
 	if err != nil {
 		return nil, err
 	}
-	return &MirroredDownloader{primary: github, backup: r2}, nil
+	return &MirroredDownloader{primary: r2, backup: github}, nil
 }
 
 type sourceResult struct {

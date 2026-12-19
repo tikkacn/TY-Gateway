@@ -21,7 +21,7 @@ done
 get_file 'https://github.com/fatedier/frp/releases/download/v0.71.0/frp_0.71.0_linux_arm64.tar.gz' "$work/frp.tar.gz"
 echo "f33c293c275d8fc68c654b6fba8f10b2551d6463d09a9fc9cffb7227eae82266  $work/frp.tar.gz" | sha256sum -c -
 tar -xOzf "$work/frp.tar.gz" frp_0.71.0_linux_arm64/frpc > "$work/frpc"
-TY_AGENT_VERSION="$version" TY_RELEASE_GITHUB_REPO=tikkacn/TY-Gateway bash scripts/build-oec-agent.sh "$work/dist"
+TY_AGENT_VERSION="$version" TY_RELEASE_GITHUB_REPO=tikkacn/TY-Gateway-Releases bash scripts/build-oec-agent.sh "$work/dist"
 cp "$work/dist/ty-release-fetch-linux-arm64" "$out/"
 bash scripts/build-oec-overlay.sh "$work/ty-gateway-oec-overlay" \
   "$work/dist/gateway-agent-linux-arm64" "$work/frpc" "$work/dist/dae-config-helper-linux-arm64" \

@@ -2,7 +2,7 @@
 param(
     [string]$OutputDirectory = "work/oec-dist",
     [string]$Version = "1.0.1",
-    [string]$ReleaseGithubRepo = 'tikkacn/TY-Gateway'
+    [string]$ReleaseGithubRepo = 'tikkacn/TY-Gateway-Releases'
 )
 
 $ErrorActionPreference = "Stop"

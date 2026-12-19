@@ -80,11 +80,10 @@ def check_fetch_matches_signed_archive(fetch, archive):
 
 
 def render_bootstrap_template(template, manifest, fetch_hash, public_key, enable_r2_fallback=False):
-    if enable_r2_fallback and manifest["channel"] != "stable":
-        raise ValueError("R2 fallback is reserved for stable releases; Pilot bootstraps must use GitHub only")
+    # Keep the legacy flag for existing callers. Both channels now use R2 first.
     version = manifest["version"]
-    r2_release = f"{R2_BASE_URL}/releases/{version}" if enable_r2_fallback else ""
-    r2_fetch = f"{R2_BASE_URL}/bootstrap/{version}/ty-release-fetch-linux-arm64" if enable_r2_fallback else ""
+    r2_release = f"{R2_BASE_URL}/releases/{version}"
+    r2_fetch = f"{R2_BASE_URL}/bootstrap/{version}/ty-release-fetch-linux-arm64"
     replacements = {
         "@RELEASE_VERSION@": version,
         "@RELEASE_CHANNEL@": manifest["channel"],
@@ -153,11 +152,7 @@ def prepare(args):
     print(f"prepared pinned TY Gateway bootstrap kit for {manifest['channel']} {manifest['version']}: {output}")
     print("For local package use: bootstrap-oec.sh --package-dir <this directory>.")
     print("The installer still needs network access for apt dependencies. The TY Gateway and DAE payloads are bundled locally.")
-    if args.enable_r2_fallback:
-        print("Generated stable bootstrap with GitHub primary and TY Gateway R2 fallback.")
-    else:
-        print("Generated GitHub-only bootstrap; no R2 URLs are embedded.")
-    print("NOT PUBLISHED. Fresh-device testing and source/package review are still required.")
+    print("Generated bootstrap with R2 primary and the public release repository as fallback.")
 
 
 def main():
@@ -166,7 +161,7 @@ def main():
         parser.add_argument("--" + name, required=True, type=pathlib.Path)
     parser.add_argument("--dae-current", type=pathlib.Path, help="official DAE 2.1.3 ARM64 deb for Pilot")
     parser.add_argument("--enable-r2-fallback", action="store_true",
-                        help="embed TY Gateway R2 fallback URLs for a stable release only")
+                        help="legacy option, both channels use R2 and the public release repository")
     prepare(parser.parse_args())
 
 

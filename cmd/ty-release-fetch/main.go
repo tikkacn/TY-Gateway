@@ -19,7 +19,7 @@ import (
 
 // The public mirror is selected when building a signed device release. It is
 // intentionally not a web/API parameter or a runtime URL supplied by users.
-var githubRepo = "tikkacn/TY-Gateway"
+var githubRepo = "tikkacn/TY-Gateway-Releases"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

@@ -28,18 +28,31 @@ func (s *fakeReleaseSource) DownloadArtifact(context.Context, Manifest, string) 
 	return s.file, s.artifact
 }
 
+func TestProductionMirrorOrder(t *testing.T) {
+	d, err := NewMirroredDownloader(make(ed25519.PublicKey, ed25519.PublicKeySize), "tikkacn/TY-Gateway-Releases")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.primary.(*Downloader); !ok {
+		t.Fatal("R2 must be primary")
+	}
+	if _, ok := d.backup.(*githubSource); !ok {
+		t.Fatal("expected GitHub fallback")
+	}
+}
+
 func TestMirrorsUseAvailableNewestSignedReleaseAndFailClosed(t *testing.T) {
-	primary := &fakeReleaseSource{manifest: sampleManifest(), bundle: []byte("primary"), file: "github-archive"}
-	backup := &fakeReleaseSource{manifest: sampleManifest(), bundle: []byte("backup"), file: "r2-archive"}
+	primary := &fakeReleaseSource{manifest: sampleManifest(), bundle: []byte("primary"), file: "r2-first"}
+	backup := &fakeReleaseSource{manifest: sampleManifest(), bundle: []byte("backup"), file: "github-archive"}
 	mirrors := &MirroredDownloader{primary: primary, backup: backup}
-	primary.latest = errors.New("github unavailable")
-	primary.artifact = errors.New("github unavailable")
+	primary.latest = errors.New("R2 unavailable")
+	primary.artifact = errors.New("R2 unavailable")
 	manifest, bundle, err := mirrors.LatestBundle(context.Background(), "pilot")
 	if err != nil || manifest != backup.manifest || string(bundle) != "backup" {
-		t.Fatalf("R2 fallback: %#v %q %v", manifest, bundle, err)
+		t.Fatalf("GitHub fallback: %#v %q %v", manifest, bundle, err)
 	}
-	if file, err := mirrors.DownloadArtifact(context.Background(), manifest, t.TempDir()); err != nil || file != "r2-archive" {
-		t.Fatalf("R2 artifact fallback: %q %v", file, err)
+	if file, err := mirrors.DownloadArtifact(context.Background(), manifest, t.TempDir()); err != nil || file != "github-archive" {
+		t.Fatalf("GitHub artifact fallback: %q %v", file, err)
 	}
 	primary.latest, primary.artifact = nil, nil
 	backup.manifest.PublishedAt = "2026-09-25T00:00:00Z"
@@ -73,9 +86,9 @@ func TestGitHubReleasePathsStillRequirePinnedSignatureAndHash(t *testing.T) {
 	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/tikkacn/TY-Gateway/release-index/channels/pilot/linux-arm64/latest.json":
+		case "/tikkacn/TY-Gateway-Releases/release-index/channels/pilot/linux-arm64/latest.json":
 			_, _ = w.Write(bundle)
-		case "/tikkacn/TY-Gateway/releases/download/v0.7.0/ty-gateway-oec-overlay.tar.gz":
+		case "/tikkacn/TY-Gateway-Releases/releases/download/v0.7.0/ty-gateway-oec-overlay.tar.gz":
 			_, _ = w.Write([]byte("overlay archive"))
 		default:
 			http.NotFound(w, r)
@@ -90,7 +103,7 @@ func TestGitHubReleasePathsStillRequirePinnedSignatureAndHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	github, err := newGitHubSourceAt("tikkacn/TY-Gateway", index, assets)
+	github, err := newGitHubSourceAt("tikkacn/TY-Gateway-Releases", index, assets)
 	if err != nil {
 		t.Fatal(err)
 	}
