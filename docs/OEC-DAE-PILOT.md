@@ -2,9 +2,49 @@
 
 仅用于已登记的试用设备。正式版 v1.0.0、通道索引、R2 和 Guide 保持原样，已有设备不自动切换 DAE。安装和升级前先确认独立救援 SSH 可实际登录。
 
+## OEC 中文数字菜单
+
+在可信的 ARM64 Armbian 交互终端上执行。需要 Python 3、curl 和 sudo。首次运行只把菜单放到 `/usr/local/bin/ty-oec` 并打开菜单。若使用 root 可省略 sudo。菜单作为单独的 Release 附件分发，未包含在 overlay 签名内。以下命令先核对附件摘要。安装软件时仍核对安装脚本、项目公钥和签名包。
+
+```bash
+curl -fsSL https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/ty-oec.sh -o ty-oec.sh &&
+echo '7f67e88fa7357287d43b9645307384c604b5193769fc5d2f187cc43ea8eb9e84  ty-oec.sh' | sha256sum -c - &&
+sudo bash ty-oec.sh
+```
+
+以后运行 `sudo ty-oec`。菜单不会更改自动更新设置。
+
+| 选项 | 用途 |
+| --- | --- |
+| 1 | 查看本机版本、凭据是否存在、服务状态和本地管理地址。凭据存在不代表云端在线。 |
+| 2 | 读取设备树 SN、网口实际 MAC 及厂商区字段，检查驱动、主控、分区和写号条件。 |
+| 3 | 预装前写入 SN 或有线 MAC，实验功能。 |
+| 4 / 5 | 安装 1.0.1 Preview，分别使用 DAE 2.1.3 / 2.1.1。 |
+| 6 | 安装 1.0.0 正式版和 DAE 2.1.1。 |
+| 7 | 只检查本机交付条件。旧包缺少工具时会从签名包临时加载。 |
+| 8 | 输入 RESET、后台登录信息和本机 MAC，核实云端反激活后清理并关机。 |
+| 9 | 切换 DAE。优先读取本地缓存，无有效缓存则重新下载。 |
+| 10 | 重试初始化规则与节点，不重装。 |
+| 11 | 从 1.0.0 升级到 Preview，保留设备身份和 DAE 版本。 |
+| 12 / 0 | 设置上海时区 / 退出。 |
+
+已测试完的机器可直接选 7、8。请先在后台核对订阅预绑定，使用局域网直连，详见下方交付说明。原来的 1.0.0 及旧 Preview 均无需为此重装。此菜单不会自动反激活任何设备。
+
+### 关于写号
+
+先选 2。只在未安装过 TY 的自有预装机上使用选项 3。它通过 Rockchip 内核的 `/dev/vendor_storage` 访问 SN 和有线 MAC 两个字段。它不直接写裸盘、OTP、熔丝、芯片 UID 或安全存储区。没有相应接口、厂商数据无法识别、驱动后端有歧义、eMMC 分区布局可疑、网口不匹配或已有 TY 身份时会停止。请保留现有的 Windows Loader 流程作为后备。
+
+首次验证请使用可恢复的样机，先备份系统。用原工具读取记录 SN、LAN MAC 及存储选项，和选项 2 的结果比对。相同的读数仍不足以证明写入路径完全一致。若决定试写，保持供电，使用唯一标识，新 MAC 需为本地管理的单播地址，可以 02 开头。未更改的字段按回车保留。输入 `WRITE 原MAC` 确认后，程序保存原始字段至仅 root 可读的 `/var/lib/ty-oec-identity/pending.json`，再逐项写入并读回。写入不是原子操作，异常时会尝试恢复原值。中断、读回失败或启动后不符时停止部署并保留备份，不要反复写入。
+
+写完重启，再选 2 核对。菜单会阻止同次开机直接预装，重启后需厂商区读回及网口实际 MAC 与目标一致。再用原工具回读两个字段，断电重启后检查设备树 SN、实际 MAC 和主路由 DHCP 租约。若 U-Boot、设备树或 NetworkManager 覆盖厂商区值，系统显示可能不同。通过后在 Cloud 预登记**实际使用的 MAC**，再选 4、5 或 6。TY 认领依据 MAC，软件内部序列号与设备树 SN 分开。不要将含有写号记录的系统直接克隆给其他机器。
+
+驱动和工具参考 [Firefly RK3566 写号说明](https://wiki.t-firefly.com/zh_CN/ROC-RK3566-PC/faqs.html)、[Rockchip 6.1 接口](https://github.com/rockchip-linux/kernel/blob/develop-6.1/include/uapi/misc/rkflash_vendor_storage.h) 和 [eMMC 驱动](https://github.com/rockchip-linux/kernel/blob/develop-6.1/drivers/soc/rockchip/sdmmc_vendor_storage.c)。这些资料不能证明指定 OEC 镜像已启用相同驱动。写号和交付流程尚需 OEC 实机验证。
+
 ## 发布
 
-直接从 `main` 在 ARM64 环境构建候选包，无需切换分支。GitHub 显示名称为 `v1.0.1 Preview`，强制勾选 Pre-release 并关闭 Latest。签名清单沿用设备识别的 `pilot` 通道和三段数字版本。工作流仅有读取权限。构建使用临时密钥检查签名格式，上传的候选压缩包不含任何签名私钥或测试签名。管理员在原签名主机用 Python 3.9+ 和 OpenSSL 3 执行以下命令，三个参数均取自同一次成功的工作流。
+以下为首次创建 Preview 的流程。已发布版本不会被该创建脚本覆盖。独立菜单使用单独的构建和发布步骤。
+
+直接从 `main` 在 ARM64 环境构建候选包，无需切换分支。GitHub 显示名称为 `v1.0.1 Preview`，强制勾选 Pre-release 并关闭 Latest。签名清单沿用设备识别的 `pilot` 通道和三段数字版本。候选包构建工作流仅有读取权限。构建使用临时密钥检查签名格式，上传的候选压缩包不含任何签名私钥或测试签名。管理员在原签名主机用 Python 3.9+ 和 OpenSSL 3 执行以下命令，三个参数均取自同一次成功的工作流。
 
 ```bash
 python3 -I scripts/publish-oec-pilot.py ARTIFACT_ID ZIP_SHA256 COMMIT_SHA
@@ -23,11 +63,11 @@ sudo bash bootstrap-oec.sh
 sudo bash bootstrap-oec.sh --dae-version 2.1.1
 ```
 
-默认安装 DAE 2.1.3。两种选择都会先验证并保存两个官方 ARM64 包，初始代理开关关闭。使用 `--package-dir` 时应把同一 Release 六个资产放在一起，系统依赖仍需 apt 联网。中断后使用相同版本参数重试。安装完成后重跑 bootstrap 只重试初始化，明确要求改版本会被拒绝。
+默认安装 DAE 2.1.3。两种选择都会先验证并保存两个官方 ARM64 包，初始代理开关关闭。使用 `--package-dir` 时应把同一 Release 的六个安装文件（不含菜单附件）放在一起，系统依赖仍需 apt 联网。中断后使用相同版本参数重试。安装完成后重跑 bootstrap 只重试初始化，明确要求改版本会被拒绝。
 
 ## 已安装的 1.0.0
 
-旧版没有切换命令。确需试用时，先在设备上把本次预发布的六个资产放到同一目录，再进入该目录执行以下命令。软件升级可能短暂重启管理服务，设备已有的 DAE 暂时保持原版本。
+旧版没有切换命令。确需试用时，先在设备上把本次预发布的六个安装文件（不含菜单附件）放到同一目录，再进入该目录执行以下命令。软件升级可能短暂重启管理服务，设备已有的 DAE 暂时保持原版本。
 
 ```bash
 sudo /usr/local/libexec/ty-gateway-update apply-local --channel pilot --expect-version 1.0.1 \

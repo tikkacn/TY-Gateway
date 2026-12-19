@@ -1,0 +1,527 @@
+#!/usr/bin/python3 -I
+"""TY Gateway OEC local operator menu. No inbound listener or saved Cloud password."""
+import contextlib
+import fcntl
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import stat
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+
+BIN = Path("/usr/local/bin")
+EXEC = Path("/usr/local/libexec")
+AGENT = Path("/var/lib/ty-gateway")
+BOOT = Path("/var/lib/ty-gateway-bootstrap")
+CACHE = Path("/var/lib/ty-gateway-dae")
+KEY = Path("/etc/ty-gateway/release-public.pem")
+FETCH = BIN / "ty-release-fetch"
+BASE = "https://github.com/tikkacn/TY-Gateway/releases/download/"
+KEY_HASH = "78756e159ec392b52b146b049db79b0d94848ee10359841f58877aad192f1a3f"
+BOOTSTRAPS = {
+    "1.0.0": "d54b4b8daa2159a639739a86a97537e730f3598dbe8e5754f92a0bf07a037635",
+    "1.0.1": "00ca7c32afc59c1477c05bc23618f7376d6f70355676c0c2b2b0d4fd866c9079",
+}
+BUILDS = {
+    "11e0a6d99cc95ce26f775d48757ee0b13a5f3dd669337e655c7e8597a5cb46c0": "1.0.0",
+    "08a4a0b3f6d22ca7b1dfd23ef39389eb32d827cffbef1a5a452f008d54286433": "1.0.1 Preview (旧包)",
+    "d29b07ea5f4db329a9d19b80403d04ab1430492a6743d78266a55f106fb4e893": "1.0.1 Preview",
+}
+OVERLAY = "ty-gateway-oec-overlay.tar.gz"
+PINS = {
+    "release.json": "9c76162fb0d5c3332eb60cf073e5e25503188d2502333069003014725b6eb813",
+    OVERLAY: "653dc12cae05efbd75543e7483308bdc57369d07dfd63bf2385bff8def435b96",
+    "dae-linux-arm64-v2.1.1.deb": "e7ecc9600df20163e90b9cab018f522e090996993c971ad0c271fb5b33c3a387",
+    "dae-linux-arm64-v2.1.3.deb": "199e4fb7510e5af1f3bc4db6cc5204d6bd87772322a1eb70fbe6d0d992a7ab02",
+}
+TOOLS = {
+    "ty-factory-reset": "a21435c6ca8e41c60aec0b49348aee86d820b320ca69942266276eec9ce4df5d",
+    "ty-dae-switch": "dcb1ec2c369d58d77066875c2a5721a774257c36fe8a0b86bd39d00f841f63aa",
+}
+RK = Path("/dev/vendor_storage")
+RK_STATE = Path("/var/lib/ty-oec-identity")
+NET = Path("/sys/class/net")
+DT = Path("/proc/device-tree")
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+FACTORY_HOLD = Path("/run/ty-factory.hold")
+INSTALL_LOCK = Path("/run/ty-gateway-bootstrap.lock")
+
+
+def require(test, reason):
+    if not test:
+        raise RuntimeError(reason)
+
+
+def ask(prompt):
+    return input(prompt + " > ").strip()
+
+
+def consent(text):
+    return ask(text + " [y/N]").lower() == "y"
+
+
+def digest(path):
+    if path.is_symlink() or not path.is_file():
+        return None
+    h = hashlib.sha256()
+    with path.open("rb") as fp:
+        for block in iter(lambda: fp.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def run(*args):
+    subprocess.run(args, check=True)
+
+
+def fetch(directory, name, version="1.0.1"):
+    expected = BOOTSTRAPS[version] if name == "bootstrap-oec.sh" else PINS[name]
+    dst = directory / name
+    print("下载并检查", name, flush=True)
+    run("curl", "--disable", "-fSL", "--proto", "=https", "--proto-redir", "=https",
+        "--connect-timeout", "12", "--max-time", "300", "--retry", "2", "--max-filesize",
+        str(96 << 20), "-o", dst, BASE + "v" + version + "/" + name)
+    require(digest(dst) == expected, name + " 校验不符，已停止。请检查下载缓存或菜单版本。")
+    return dst
+
+
+def installed():
+    return BUILDS.get(digest(FETCH), "未知版本" if FETCH.exists() else "未安装")
+
+
+def existing():
+    require(installed() in BUILDS.values() and digest(KEY) == KEY_HASH,
+            "未识别到受支持的 TY 安装和公钥，请先查看状态。")
+
+
+def stage(d):
+    existing()
+    for name in ("release.json", OVERLAY):
+        fetch(d, name)
+    cache = d / "cache"
+    cache.mkdir(mode=0o700)
+    result = json.loads(subprocess.check_output(
+        [FETCH, "stage-local", "-json", "-channel", "pilot", "-public-key", KEY,
+         "-output-dir", cache, "-bundle", d / "release.json", "-artifact", d / OVERLAY]))
+    staged = Path(result["staged"])
+    require(result["version"] == "1.0.1" and staged.is_absolute() and staged.resolve() == staged
+            and cache in staged.parents, "签名包版本或路径不符。")
+    return staged / "payload/usr/local/bin"
+
+
+@contextlib.contextmanager
+def helper(name):
+    existing()
+    tool = BIN / name
+    if digest(tool) == TOOLS[name]:
+        yield tool
+        return
+    print("当前设备缺少新版工具，本次将从签名包临时加载，不升级系统。")
+    with tempfile.TemporaryDirectory() as tmp:
+        tool = stage(Path(tmp)) / name
+        require(digest(tool) == TOOLS[name], "签名包内的工具校验失败。")
+        yield tool
+
+
+def cache_dae(tool, directory):
+    for name in PINS:
+        if name.endswith(".deb"):
+            fetch(directory, name)
+    run("/usr/bin/python3", "-I", tool, "--cache-from", directory)
+
+
+def status():
+    print("TY 软件", installed(), "   内核", platform.release())
+    if (BOOT / "factory.pending").exists():
+        print("上次封装未完成，请检查 Cloud 后选 8 继续。")
+    elif FACTORY_HOLD.exists():
+        print("本次已封装，请关机。")
+    elif (AGENT / "credentials.json").is_file():
+        print("本机有身份凭据，云端激活及在线状态请以后台为准。")
+    else:
+        print("本机无已保存的身份凭据。")
+    for name, label in (("ty-gateway-agent", "Agent"), ("ty-gateway-local", "本地管理"),
+                        ("dae", "DAE"), ("ty-gateway-lan", "DHCP/DNS")):
+        state = subprocess.run(["systemctl", "is-active", name + ".service"],
+                               capture_output=True, text=True).stdout.strip()
+        print(f"  {label}  {state or '未知'}")
+    if Path("/usr/bin/dae").is_file():
+        run("/usr/bin/dae", "--version")
+    if (BIN / "ty-gateway-local").exists():
+        ip = subprocess.check_output(["ip", "-j", "-4", "address", "show", "up"])
+        for device in json.loads(ip):
+            for item in device.get("addr_info", []):
+                if item["scope"] == "global":
+                    print(f"本地管理 http://{item['local']}:8088")
+
+
+def install(version, dae):
+    state = BOOT / "state"
+    retry = state.is_file() and state.read_text().strip() == "in-progress"
+    require(not (AGENT / "credentials.json").exists() and
+            (retry or (not FETCH.exists() and not (BIN / "ty-gateway-agent").exists())),
+            "已有安装，重试初始化请选 10，升级请选 11。")
+    if retry:
+        print("发现中断的预装，请按原软件及 DAE 版本重试。")
+    verify_boot()
+    print("当前有线 MAC", live_mac())
+    print("联网预装可能自动激活。请先确认已写好 SN 和 MAC，后台已预登记该 MAC。")
+    if not consent(f"安装 TY {version}，DAE {dae}"):
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        script = fetch(Path(tmp), "bootstrap-oec.sh", version)
+        options = ["--dae-version", dae] if version == "1.0.1" else []
+        run("bash", script, *options)
+
+
+def upgrade():
+    existing()
+    require(installed() == "1.0.0", "此项仅用于 1.0.0。旧 Preview 可直接选 7 或 8。")
+    if not consent("升级到 1.0.1 Preview 并保留现有 DAE 和激活状态，管理服务可能短暂中断"):
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        switcher = stage(d) / "ty-dae-switch"
+        require(digest(switcher) == TOOLS["ty-dae-switch"], "版本工具校验失败。")
+        cache_dae(switcher, d)
+        run(EXEC / "ty-gateway-update", "apply-local", "--channel", "pilot",
+            "--expect-version", "1.0.1", "--bundle", d / "release.json", "--artifact", d / OVERLAY)
+
+
+def switch():
+    existing()
+    require(installed().startswith("1.0.1"), "1.0.0 请先选 11 升级，或保持原有 DAE。")
+    version = {"1": "2.1.3", "2": "2.1.1"}.get(ask("1 切到 2.1.3    2 切到 2.1.1    0 返回"))
+    if not version or not consent(f"切换到 DAE {version}，正在代理的连接可能短暂中断"):
+        return
+    with helper("ty-dae-switch") as tool:
+        name = "dae-linux-arm64-v" + version + ".deb"
+        if digest(CACHE / name) != PINS[name]:
+            print("本地缺少有效缓存，准备下载双版本安装包。")
+            with tempfile.TemporaryDirectory() as tmp:
+                cache_dae(tool, Path(tmp))
+        run("/usr/bin/python3", "-I", tool, version)
+
+
+def handoff(check_only):
+    if not check_only:
+        print("仅限可信的待交付设备，请用局域网直连，主路由应提供 DHCP。")
+        print("将撤销旧身份、清理本地数据及升级备份并关机。云端订阅预绑定、方案和备注会保留。")
+        if ask("继续请输入大写 RESET，其他输入返回") != "RESET":
+            return
+    with helper("ty-factory-reset") as tool:
+        run("/usr/bin/python3", "-I", tool, *(["--check"] if check_only else []))
+    if not check_only:
+        raise SystemExit(0)
+
+
+# Rockchip BSP 6.1 include/uapi/misc/rkflash_vendor_storage.h and
+# include/linux/soc/rockchip/rk_vendor_storage.h. No raw block-device access.
+SN, LAN = 1, 3
+MAGIC = 0x56524551
+READ, WRITE = 0x40047601, 0x40047602
+SYSDEV = Path("/sys/class/misc/vendor_storage/dev")
+
+
+def field(fd, item, value=None):
+    require(item in (SN, LAN), "仅支持 SN 和有线 MAC。")
+    buf = bytearray(136)
+    length = 128 if value is None else len(value)
+    require(0 < length <= 128, "设备标识长度异常。")
+    struct.pack_into("<IHH", buf, 0, MAGIC, item, length)
+    if value is not None:
+        buf[8:8+length] = value
+    rc = fcntl.ioctl(fd, READ if value is None else WRITE, buf, True)
+    tag, got, size = struct.unpack_from("<IHH", buf)
+    require(rc == 0 and (tag, got) == (MAGIC, item) and 0 < size < 128, "Rockchip 接口不兼容。")
+    return bytes(buf[8:8+size])
+
+
+def read_ids(fd):
+    return {k: field(fd, k) for k in (SN, LAN)}
+
+
+def decode(ids):
+    sn = ids[SN].rstrip(b"\0")
+    require(re.fullmatch(rb"[A-Za-z0-9_.-]{1,64}", sn) and len(ids[SN]) <= 64,
+            "SN 编码不受支持，请用原厂工具。")
+    lan = ids[LAN]
+    if len(lan) == 6:
+        mac = lan.hex().upper()
+    else:
+        require(re.fullmatch(rb"[0-9A-Fa-f]{12}", lan), "LAN MAC 编码不受支持。")
+        mac = lan.decode("ascii").upper()
+    require(not int(mac[:2], 16) & 1 and mac != "0" * 12, "原 MAC 异常。")
+    return sn.decode("ascii"), mac
+
+
+def request_ids(old, new_sn, new_mac):
+    sn, mac = decode(old)
+    new_sn = new_sn or sn
+    new_mac = re.sub("[:-]", "", new_mac).upper() or mac
+    require(re.fullmatch("[A-Za-z0-9_.-]{1,64}", new_sn), "SN 仅限英文字母、数字、点、横线和下划线。")
+    require(re.fullmatch("[A-F0-9]{12}", new_mac) and
+            (new_mac == mac or int(new_mac[:2], 16) & 3 == 2),
+            "新 MAC 请使用本地管理的单播地址，例如首字节 02。")
+    result = old.copy()
+    if new_sn != sn:
+        if old[SN].endswith(b"\0"):
+            require(len(new_sn) < len(old[SN]), "新 SN 太长，无法保留原字段的结束符。")
+            result[SN] = new_sn.encode().ljust(len(old[SN]), b"\0")
+        else:
+            result[SN] = new_sn.encode()
+    if new_mac != mac:
+        result[LAN] = bytes.fromhex(new_mac) if len(old[LAN]) == 6 else new_mac.encode()
+    return result
+
+
+def live_mac():
+    routes = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "show", "default"]))
+    require(len(routes) == 1, "请仅接入一个有线网口。")
+    dev = NET / routes[0]["dev"]
+    require((dev / "device").exists() and not (dev / "wireless").exists()
+            and (dev / "type").read_text().strip() == "1", "默认路由没有使用实体有线网口。")
+    return (dev / "address").read_text().strip().replace(":", "").upper()
+
+
+@contextlib.contextmanager
+def vendor(writable=False):
+    require(RK.is_char_device() and not RK.is_symlink() and SYSDEV.is_file(),
+            "系统未提供 /dev/vendor_storage。请保留 Windows Loader 写号流程。")
+    fd = os.open(RK, (os.O_RDWR if writable else os.O_RDONLY) | os.O_NOFOLLOW)
+    try:
+        dev = os.fstat(fd).st_rdev
+        require(f"{os.major(dev)}:{os.minor(dev)}" == SYSDEV.read_text().strip(),
+                "Rockchip 设备号不匹配。")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def emmc():
+    compat = (DT / "compatible").read_bytes().split(b"\0")
+    require(any(soc in compat for soc in (b"rockchip,rk3566", b"rockchip,rk3568")),
+            "写号仅接受已识别的 RK3566 / RK3568。")
+    config = Path("/boot") / ("config-" + platform.release())
+    if Path("/proc/config.gz").exists():
+        with gzip.open("/proc/config.gz", "rt") as stream:
+            lines = stream.read().splitlines()
+    else:
+        require(config.is_file(), "无法核实 eMMC 驱动，请使用 Loader。")
+        lines = config.read_text().splitlines()
+    enabled = {ln.split("=")[0] for ln in lines if ln.endswith(("=y", "=m"))}
+    require("CONFIG_ROCKCHIP_MMC_VENDOR_STORAGE" in enabled and
+            not any("CONFIG_ROCKCHIP_" + kind + "_VENDOR_STORAGE" in enabled
+                    for kind in ("RAM", "MTD", "FLASH")), "无法唯一确认 eMMC Vendor Storage 后端。")
+    disks = [p for p in Path("/sys/block").glob("mmcblk*") if re.fullmatch(r"mmcblk\d+", p.name)
+             and (p / "device/type").read_text().strip() == "MMC"]
+    require(len(disks) == 1, "未检测到唯一 eMMC。")
+    disk = disks[0]
+    # The BSP reserves sectors 7168..7679. Reject layouts that could overlap.
+    starts = [int(p.read_text()) for p in disk.glob("mmcblk*p*/start")]
+    require(starts and min(starts) >= 7680, "分区布局不明确或起始位置过早。")
+    return hashlib.sha256((disk / "device/cid").read_bytes()).hexdigest()
+
+
+def fresh():
+    require(not any(os.path.lexists(p) for p in (AGENT, BOOT / "state", FETCH, BIN / "ty-gateway-agent",
+            Path("/etc/ty-gateway/agent.env"), Path("/etc/systemd/system/ty-gateway-agent.service"))),
+            "已发现 TY 安装或身份，禁止改号。只在预装前操作。")
+
+
+def show_rk():
+    print("当前系统有线 MAC", live_mac())
+    if (DT / "serial-number").exists():
+        value = (DT / "serial-number").read_bytes().rstrip(b"\0")
+        if re.fullmatch(rb"[A-Za-z0-9_.-]{1,64}", value):
+            print("设备树 SN", value.decode())
+    print("驱动 /dev/vendor_storage", "存在" if RK.is_char_device() else "不可用")
+    with vendor() as fd:
+        sn, mac = decode(read_ids(fd))
+    print("厂商区 SN", sn, "  LAN MAC", mac)
+    if (DT / "serial-number").exists() and (DT / "serial-number").read_bytes().rstrip(b"\0") != sn.encode():
+        print("提示：设备树 SN 和厂商区不同。写号不保证改变系统显示的序列号。")
+    if (RK_STATE / "pending.json").exists():
+        verify_boot()
+        print("已复核重启后的厂商区及实际有线 MAC。")
+    fresh()
+    emmc()
+    require(live_mac() == mac, "实际有线 MAC 与厂商区不一致，请检查 U-Boot、设备树和网络配置。")
+    print("已通过写号前只读检查。实际可写性与重启生效情况仍需在本机核实。")
+
+
+def save_record(name, record):
+    RK_STATE.mkdir(mode=0o700, exist_ok=True)
+    st = RK_STATE.lstat()
+    require(RK_STATE.resolve() == RK_STATE and stat.S_ISDIR(st.st_mode)
+            and st.st_uid == os.geteuid() and not st.st_mode & 0o077, "写号记录目录不安全。")
+    fd, tmp = tempfile.mkstemp(dir=RK_STATE)
+    with os.fdopen(fd, "w") as out:
+        json.dump(record, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(tmp, RK_STATE / name)
+    os.sync()
+
+
+def verify_boot():
+    pending = RK_STATE / "pending.json"
+    if not os.path.lexists(pending):
+        return
+    record = json.loads(pending.read_text())
+    require(record["boot"] != BOOT_ID.read_text(), "写号后请先重启，再复核和安装。")
+    require(record["disk"] == emmc(), "备份记录不属于当前 eMMC。")
+    with vendor() as fd:
+        current = read_ids(fd)
+    require(current == {int(k): bytes.fromhex(v) for k, v in record["next"].items()}
+            and live_mac() == decode(current)[1],
+            "重启复核未通过，停止预装。请用选项 2 检查，保留原始备份。")
+    # Keep the original backup and recheck the physical NIC on each install attempt.
+
+
+def change_ids(fd, before, after):
+    require(read_ids(fd) == before, "厂商区在确认期间发生变化。")
+    attempted = []
+    try:
+        for key in (SN, LAN):
+            if before[key] != after[key]:
+                attempted.append(key)
+                field(fd, key, after[key])
+                require(field(fd, key) == after[key], "写后读回不符。")
+        require(read_ids(fd) == after, "写号复核失败。")
+    except BaseException as exc:
+        for key in reversed(attempted):
+            try:
+                field(fd, key, before[key])
+            except Exception:
+                pass
+        raise RuntimeError("写号异常，已尝试恢复。请勿部署，请重启后核对原值和备份。") from exc
+
+
+def program_rk():
+    fresh()
+    cid = emmc()
+    with vendor() as fd:
+        before = read_ids(fd)
+    sn, mac = decode(before)
+    require(live_mac() == mac, "网口实际 MAC 与厂商区不符，拒绝写入。")
+    require(not os.path.lexists(RK_STATE / "pending.json"), "已有写号记录，禁止覆盖。请先重启复核。")
+    print("实验功能，仅限自己的空白预装机。请先备份系统，保持供电，勿使用其他设备的标识。")
+    print("原 SN", sn, "   原 MAC", mac)
+    after = request_ids(before, ask("新 SN，回车保留"), ask("新 LAN MAC，回车保留"))
+    if after == before:
+        return
+    print("拟写入 SN 与 MAC", *decode(after))
+    if ask("确认永久写入，请键入 WRITE 加空格和上面显示的原 MAC") != "WRITE " + mac:
+        return
+    with INSTALL_LOCK.open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fresh()
+        require(emmc() == cid and live_mac() == mac, "硬件在确认期间发生变化。")
+        require(not os.path.lexists(RK_STATE / "pending.json"), "已有写号记录。")
+        def encoded(ids):
+            return {k: v.hex() for k, v in ids.items()}
+        with vendor(writable=True) as fd:
+            save_record("pending.json", {"boot": BOOT_ID.read_text(), "disk": cid,
+                        "original": encoded(before), "next": encoded(after)})
+            print("原值已保存至", RK_STATE / "pending.json", flush=True)
+            previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            try:
+                change_ids(fd, before, after)
+            finally:
+                signal.signal(signal.SIGHUP, previous)
+    print("已写入并读回匹配。请重启，再运行 sudo ty-oec 选 2 复核，确认新 MAC 后再预装。")
+
+
+MENU = """
+  TY Gateway    OEC 管理菜单
+
+  1  查看设备和服务状态       2  检测 SN、MAC 和写号支持
+  3  写入 SN / 有线 MAC       仅预装前可用，实验功能
+
+  4  安装 1.0.1 Preview      DAE 2.1.3
+  5  安装 1.0.1 Preview      DAE 2.1.1
+  6  安装 1.0.0 正式版       DAE 2.1.1
+
+  7  交付前检查              不反激活
+  8  清理至待激活并关机       核对 MAC 后执行
+  9  切换 DAE 版本           优先使用离线缓存
+ 10  重试初始化规则和节点
+ 11  正式版升级到 Preview     保留 DAE 和身份
+ 12  设置中国时区             Asia/Shanghai
+  0  退出
+"""
+
+
+def dispatch(choice):
+    if choice == "1":
+        status()
+        return
+    if choice == "2":
+        show_rk()
+        return
+    if FACTORY_HOLD.exists() and not (BOOT / "factory.pending").exists():
+        raise RuntimeError("本机封装完成，请关机后交付。")
+    if (BOOT / "factory.pending").exists():
+        require(choice in ("7", "8"), "设备正在封装。请检查状态，完成后关机。")
+    if choice == "3":
+        program_rk()
+    elif choice in ("4", "5", "6"):
+        install("1.0.0" if choice == "6" else "1.0.1", "2.1.3" if choice == "4" else "2.1.1")
+    elif choice in ("7", "8"):
+        handoff(choice == "7")
+    elif choice == "9":
+        switch()
+    elif choice == "10":
+        existing()
+        run("/usr/bin/python3", "-I", EXEC / "ty-gateway-prepare", "--timeout", "180")
+    elif choice == "11":
+        upgrade()
+    elif choice == "12":
+        if consent("将系统时区设为 Asia/Shanghai"):
+            run("timedatectl", "set-timezone", "Asia/Shanghai")
+    else:
+        print("请输入菜单中的数字。")
+
+
+def main():
+    if sys.argv[1:] == ["--help"]:
+        print(MENU)
+        return
+    require(len(sys.argv) == 1 and os.geteuid() == 0 and platform.machine() in ("aarch64", "arm64"),
+            "请在 ARM64 OEC 上执行 sudo ty-oec。")
+    require(sys.stdin.isatty() and sys.stdout.isatty(), "请在交互式终端运行。")
+    os.umask(0o077)
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    while True:
+        print(MENU)
+        choice = ask("选择操作")
+        if choice == "0":
+            return
+        try:
+            dispatch(choice)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 3 and choice in ("4", "5", "6", "10"):
+                print("软件已装，初始化尚未完成。核对 MAC、订阅和 Cloud 后选 10。")
+            else:
+                print(f"操作未完成，退出码 {error.returncode}。请检查上方提示。")
+        except RuntimeError as error:
+            print(error)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"操作未完成，{type(error).__name__}。请检查设备、驱动及本机状态。")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (EOFError, KeyboardInterrupt):
+        sys.exit(1)
+    except RuntimeError as error:
+        sys.exit(str(error))

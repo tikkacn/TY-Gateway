@@ -1,0 +1,94 @@
+name: OEC operator menu
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/oec-menu.yml'
+      - 'scripts/ty-oec'
+      - 'scripts/build-oec-menu.py'
+      - 'scripts/check-oec-menu.py'
+      - 'scripts/test_oec_menu.py'
+permissions:
+  contents: read
+concurrency: oec-1-0-1-preview
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test operator decisions and native signed staging for both releases
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 -I scripts/check-oec-menu.py
+      - name: Install in the disposable ARM64 runner and exit the menu twice
+        run: |
+          python3 -I scripts/build-oec-menu.py "$RUNNER_TEMP/ty-oec.sh"
+          bash -n "$RUNNER_TEMP/ty-oec.sh"
+          printf '0\n' | timeout 30 script -qec "cat '$RUNNER_TEMP/ty-oec.sh' | sudo -n bash" /dev/null | tee "$RUNNER_TEMP/menu.log"
+          grep -q '选择操作' "$RUNNER_TEMP/menu.log"
+          sudo cmp scripts/ty-oec /usr/local/bin/ty-oec
+          test "$(stat -c %a /usr/local/bin/ty-oec)" = 700
+          printf '0\n' | timeout 30 script -qec 'sudo -n ty-oec' /dev/null
+          sha256sum "$RUNNER_TEMP/ty-oec.sh"
+  attach:
+    needs: test
+    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main' && github.event.before == 'd5162170a3c6639a688d7a0507e5ee33d3e6934e'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Attach only the reviewed launcher to the existing Preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, json, os, runpy, subprocess
+          from pathlib import Path
+          pilot = runpy.run_path("scripts/publish-oec-pilot.py")
+          gh = pilot["GitHub"](os.environ.pop("GH_TOKEN"))
+          payload = runpy.run_path("scripts/build-oec-menu.py")["build"]()
+          expected = "7f67e88fa7357287d43b9645307384c604b5193769fc5d2f187cc43ea8eb9e84"
+          assert hashlib.sha256(payload).hexdigest() == expected
+          rid, name = "releases/486425542", "ty-oec.sh"
+          pins = {"bootstrap-oec.sh":"00ca7c32afc59c1477c05bc23618f7376d6f70355676c0c2b2b0d4fd866c9079","dae-linux-arm64-v2.1.1.deb":"e7ecc9600df20163e90b9cab018f522e090996993c971ad0c271fb5b33c3a387","dae-linux-arm64-v2.1.3.deb":"199e4fb7510e5af1f3bc4db6cc5204d6bd87772322a1eb70fbe6d0d992a7ab02","release.json":"9c76162fb0d5c3332eb60cf073e5e25503188d2502333069003014725b6eb813","ty-gateway-oec-overlay.tar.gz":"653dc12cae05efbd75543e7483308bdc57369d07dfd63bf2385bff8def435b96","ty-release-fetch-linux-arm64":"d29b07ea5f4db329a9d19b80403d04ab1430492a6743d78266a55f106fb4e893"}
+          assert set(pins) == pilot["ASSETS"]
+          def check():
+              stable = gh.api("releases/latest")
+              assert stable["tag_name"] == "v1.0.0" and stable["id"] == 402626625
+              release = gh.api(rid)
+              assert release["tag_name"] == "v1.0.1" and release["prerelease"] and not release["draft"]
+              assert gh.api("git/ref/tags/v1.0.1")["object"]["sha"] == "0d56d5f621fbaef7d616abaad0b89409c8d31a97"
+              assets = {a["name"]: a["digest"] for a in release["assets"]}
+              menu = assets.pop(name, None)
+              assert assets == {n: "sha256:" + pin for n, pin in pins.items()}
+              assert menu in (None, "sha256:" + expected)
+              return menu, release["body"]
+          menu, body = check()
+          if not menu:
+              with gh.request(rid + "/assets?name=" + name, payload, upload=True) as response:
+                  assert json.load(response)["digest"] == "sha256:" + expected
+          assert check()[0] == "sha256:" + expected
+          url = "https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/" + name
+          public = subprocess.check_output(["curl", "--proto", "=https", "--proto-redir", "=https",
+                                            "-fsSL", "--retry", "4", "--retry-all-errors", url])
+          assert public == payload
+          print("Public menu verified", expected)
+          marker = "## OEC 中文数字菜单"
+          if marker not in body:
+              note = (marker + "\n\n在可信的 OEC 上安装菜单，之后使用 `sudo ty-oec`。"
+                      "菜单独立于签名安装包，启动时只安装菜单。\n\n"
+                      "```bash\ncurl -fsSL " + url + " | sudo bash\n```\n\n"
+                      "选 2 检测写号支持，4 预装新版，7 检查，8 清理到待激活并关机。"
+                      "写号仅限预装前使用，尚未在 OEC 实机验证。\n\n"
+                      "菜单 SHA-256 `" + expected + "`\n\n"
+                      "[菜单和注意事项](https://github.com/tikkacn/TY-Gateway/blob/main/docs/OEC-DAE-PILOT.md)\n\n")
+              gh.api(rid, {"body": note + body, "prerelease": True, "make_latest": "false"}, "PATCH")
+          assert marker in check()[1]
+          PY
