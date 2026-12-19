@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as tmp:
             m["prepare_script"](root, row)
             print("Validated public bootstrap", m["label"](row))
     # Exercise the non-pinned path against a real project signature.
-    del m["BOOTSTRAPS"]["1.0.1"]
+    m["BOOTSTRAPS"]["1.0.1"] = "0" * 64  # retain the legacy mirror during cutover
     m["prepare_script"](root, by_version["1.0.1"])
     print("Verified project signature, verifier, template and signed artifact for Preview")
 
