@@ -4,7 +4,7 @@ set -euo pipefail
 install_menu() {
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
     umask 077
-    local sha=d050e9c1c3f78b2bf03cd9c47e8791c183c6dbf4cdc8628353cae8362bdef2b4
+    local sha=8f3a95cd551482f75fc24d3d7c9960e9fd63c0453ff9d82bc9e6fc9162e49fb1
     local url=https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/ty-oec-menu.sh
     directory="$(mktemp -d)"
     trap 'rm -rf -- "$directory"' EXIT

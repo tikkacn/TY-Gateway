@@ -908,13 +908,46 @@ def install_identity(review=True):
     return identity
 
 
+# Keep the privileged menu private. Ordinary users follow the host's sudo policy.
+OEC_COMMAND = b"""#!/bin/sh
+if [ "$(/usr/bin/id -u)" = 0 ]; then
+    exec /usr/local/bin/ty-oec "$@"
+fi
+exec /usr/bin/sudo -- /usr/local/bin/ty-oec "$@"
+"""
+
+
 def save_menu():
     # --start is only used by the verified, temporary launcher.
     path = Path(__file__)
     require(path.parent == BIN and path.name.startswith(".ty-oec.") and not path.is_symlink(),
             "请通过一键脚本启动。")
-    os.replace(path, BIN / "ty-oec")
-    print("以后可运行 sudo ty-oec 打开维护菜单。")
+    command = BIN / "oec"
+    other = shutil.which("oec")
+    require(not other or Path(other) == command, f"已有同名命令 {other}，已停止安装。")
+    menu = BIN / "ty-oec"
+    if command.exists() or command.is_symlink():
+        require(not command.is_symlink() and command.is_file()
+                and command.stat().st_uid == os.geteuid()
+                and command.stat().st_mode & 0o7777 == 0o755
+                and command.stat().st_size == len(OEC_COMMAND)
+                and command.read_bytes() == OEC_COMMAND,
+                "已有其他 oec 文件，已停止安装，未覆盖。")
+        os.replace(path, menu)
+    else:
+        # Publish only a complete wrapper and never clobber another command.
+        with tempfile.TemporaryDirectory(dir=BIN) as tmp:
+            staged = Path(tmp) / "oec"
+            staged.write_bytes(OEC_COMMAND)
+            staged.chmod(0o755)
+            os.link(staged, command)
+            try:
+                os.replace(path, menu)
+            except BaseException:
+                if command.samefile(staged):
+                    command.unlink()
+                raise
+    print("以后输入 oec 打开维护菜单。")
 
 
 
@@ -971,7 +1004,7 @@ def main():
         return
     start = sys.argv[1:] == ["--start"]
     require((start or len(sys.argv) == 1) and os.geteuid() == 0 and platform.machine() in ("aarch64", "arm64"),
-            "请在 ARM64 OEC 上执行 sudo ty-oec。")
+            "请在 ARM64 OEC 上执行 oec。")
     require(sys.stdin.isatty() and sys.stdout.isatty(), "请在交互式终端运行。")
     os.umask(0o077)
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"

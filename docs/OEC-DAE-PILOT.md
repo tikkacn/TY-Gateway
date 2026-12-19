@@ -25,12 +25,12 @@ curl -fsSL https://raw.githubusercontent.com/tikkacn/TY-Gateway/main/scripts/ins
 也可以下载同一份脚本并手动校验后执行。
 
 ```bash
-curl -fsSL 'https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/ty-oec-menu.sh?v=d050e9c1c3f7' -o ty-oec-menu.sh &&
-echo 'd050e9c1c3f78b2bf03cd9c47e8791c183c6dbf4cdc8628353cae8362bdef2b4  ty-oec-menu.sh' | sha256sum -c - &&
+curl -fsSL 'https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/ty-oec-menu.sh?v=8f3a95cd5514' -o ty-oec-menu.sh &&
+echo '8f3a95cd551482f75fc24d3d7c9960e9fd63c0453ff9d82bc9e6fc9162e49fb1  ty-oec-menu.sh' | sha256sum -c - &&
 sudo bash ty-oec-menu.sh
 ```
 
-以后运行 `sudo ty-oec`。更新菜单不会重装 TY、改动自动更新设置或激活设备。v1.0.1 是菜单附件存放位置，实际安装版本由菜单选择。
+以后输入 `oec` 打开维护菜单。root 可直接进入，普通用户按系统的 sudo 设置验证权限。原命令 `sudo ty-oec` 仍可用。已装旧菜单的设备只需重新运行上方一键脚本一次。更新菜单不会重装 TY、改动自动更新设置或激活设备。v1.0.1 是菜单附件存放位置，实际安装版本由菜单选择。
 
 | 选项 | 用途 |
 | --- | --- |

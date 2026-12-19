@@ -46,6 +46,57 @@ class TestMenu(unittest.TestCase):
         silence.__enter__()
         self.addCleanup(silence.__exit__, None, None, None)
 
+    def test_short_command_install_and_update(self):
+        m = self.m
+        command = m["BIN"] / "oec"
+        menu = m["BIN"] / "ty-oec"
+        temp = m["BIN"] / ".ty-oec.fixture"
+        m["__file__"] = str(temp)
+        with patch("shutil.which", return_value=None):
+            for revision in ("first", "updated"):
+                temp.write_text(revision)
+                temp.chmod(0o700)
+                m["save_menu"]()
+                self.assertEqual(menu.read_text(), revision)
+                self.assertEqual(menu.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(command.stat().st_mode & 0o777, 0o755)
+                self.assertEqual(command.read_bytes(), m["OEC_COMMAND"])
+        subprocess.run(["/bin/sh", "-n", command], check=True)
+
+    def test_short_command_preserves_foreign_file_and_symlink(self):
+        m = self.m
+        command = m["BIN"] / "oec"
+        temp = m["BIN"] / ".ty-oec.fixture"
+        m["__file__"] = str(temp)
+        temp.write_text("new")
+        menu = m["BIN"] / "ty-oec"
+        menu.write_text("old")
+        with patch("shutil.which", return_value=None):
+            command.write_text("other")
+            with self.assertRaises(RuntimeError):
+                m["save_menu"]()
+            self.assertEqual(command.read_text(), "other")
+            command.unlink()
+            command.symlink_to(self.root / "missing")
+            with self.assertRaises(RuntimeError):
+                m["save_menu"]()
+            self.assertTrue(command.is_symlink())
+        with patch("shutil.which", return_value="/usr/bin/oec"):
+            with self.assertRaises(RuntimeError):
+                m["save_menu"]()
+        self.assertEqual(menu.read_text(), "old")
+        self.assertEqual(temp.read_text(), "new")
+
+    def test_short_command_rollback(self):
+        m = self.m
+        temp = m["BIN"] / ".ty-oec.fixture"
+        m["__file__"] = str(temp)
+        temp.touch()
+        with patch("shutil.which", return_value=None), patch("os.replace", side_effect=OSError):
+            with self.assertRaises(OSError):
+                m["save_menu"]()
+        self.assertFalse((m["BIN"] / "oec").exists())
+
     def test_shell_bundle_has_exact_python_and_no_unquoted_expansion(self):
         file = runpy.run_path(str(HERE / "build-oec-menu.py"))["build"]()
         subprocess.run(["bash", "-n"], input=file, check=True)
