@@ -1,0 +1,544 @@
+{
+  "channels": {
+    "stable": "{\"format_version\":1,\"manifest\":\"eyJmb3JtYXRfdmVyc2lvbiI6MSwicHJvZHVjdCI6InR5LWdhdGV3YXkiLCJjaGFubmVsIjoic3RhYmxlIiwidmVyc2lvbiI6IjEuMC4wIiwicGxhdGZvcm0iOiJsaW51eC1hcm02NCIsImFydGlmYWN0IjoicmVsZWFzZXMvMS4wLjAvdHktZ2F0ZXdheS1vZWMtb3ZlcmxheS50YXIuZ3oiLCJzaGEyNTYiOiI4ODhkNzY2NWI4NzU5YWE4YzY3MjE2MjQ5NDkxYzBjOGZiNmRjNTJmZWEyYmFmZTYwZWYyYTcxOTQ0ZjQ2NDViIiwic2l6ZSI6MjA5NTg3ODYsInB1Ymxpc2hlZF9hdCI6IjIwMjYtMTAtMDNUMTc6NTE6MzNaIn0K\",\"signature\":\"AWHhVUniDH6vfTByIgen+zjcYOaVf7Xlv+DXWvljZFIZ+40xLj3R5oqgfpJyGaSRhIw3MIPxlyIoevfoRVwHBQ==\"}\n",
+    "pilot": "{\"format_version\":1,\"manifest\":\"eyJmb3JtYXRfdmVyc2lvbiI6MSwicHJvZHVjdCI6InR5LWdhdGV3YXkiLCJjaGFubmVsIjoicGlsb3QiLCJ2ZXJzaW9uIjoiMC44LjE0IiwicGxhdGZvcm0iOiJsaW51eC1hcm02NCIsImFydGlmYWN0IjoicmVsZWFzZXMvMC44LjE0L3R5LWdhdGV3YXktb2VjLW92ZXJsYXkudGFyLmd6Iiwic2hhMjU2IjoiMTE1YzQ0ODYyMDRkZGU5MWIyN2Q0NzI1NTlhNDk4NTMwOWI2ZjUzMzk2NTMxNGZhNDNkZmNhMDg4NTg5ZTMxZSIsInNpemUiOjIwOTU4NzYwLCJwdWJsaXNoZWRfYXQiOiIyMDI2LTEwLTAzVDE0OjIzOjE0WiJ9Cg==\",\"signature\":\"mGGNc4SMZttI1C6Au27yJSQWQAQTQqRevW95E6Z5FIvgNv6BCD6zEa44J9y5cbSuveHmM8QkxIRbJqlFO87nBw==\"}\n"
+  },
+  "releases": [
+    {
+      "tag_name": "v1.0.1",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-12-19T01:59:42Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 22436,
+          "digest": "sha256:00ca7c32afc59c1477c05bc23618f7376d6f70355676c0c2b2b0d4fd866c9079"
+        },
+        {
+          "name": "dae-linux-arm64-v2.1.1.deb",
+          "state": "uploaded",
+          "size": 10413244,
+          "digest": "sha256:e7ecc9600df20163e90b9cab018f522e090996993c971ad0c271fb5b33c3a387"
+        },
+        {
+          "name": "dae-linux-arm64-v2.1.3.deb",
+          "state": "uploaded",
+          "size": 10834980,
+          "digest": "sha256:199e4fb7510e5af1f3bc4db6cc5204d6bd87772322a1eb70fbe6d0d992a7ab02"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 530,
+          "digest": "sha256:9c76162fb0d5c3332eb60cf073e5e25503188d2502333069003014725b6eb813"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 20242100,
+          "digest": "sha256:653dc12cae05efbd75543e7483308bdc57369d07dfd63bf2385bff8def435b96"
+        },
+        {
+          "name": "ty-oec-menu.sh",
+          "state": "uploaded",
+          "size": 47862,
+          "digest": "sha256:8f3a95cd551482f75fc24d3d7c9960e9fd63c0453ff9d82bc9e6fc9162e49fb1"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6160546,
+          "digest": "sha256:d29b07ea5f4db329a9d19b80403d04ab1430492a6743d78266a55f106fb4e893"
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.0.0",
+      "draft": false,
+      "prerelease": false,
+      "published_at": "2026-10-03T17:56:05Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 21337,
+          "digest": "sha256:d54b4b8daa2159a639739a86a97537e730f3598dbe8e5754f92a0bf07a037635"
+        },
+        {
+          "name": "dae-linux-arm64-v2.1.1.deb",
+          "state": "uploaded",
+          "size": 10413244,
+          "digest": "sha256:e7ecc9600df20163e90b9cab018f522e090996993c971ad0c271fb5b33c3a387"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 530,
+          "digest": "sha256:69817a03002d14f70e6f43409a83cd0a9863bb8f1ae76b32ea4293c92f8add03"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 20958786,
+          "digest": "sha256:888d7665b8759aa8c67216249491c0c8fb6dc52fea2bafe60ef2a71944f4645b"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6553760,
+          "digest": "sha256:11e0a6d99cc95ce26f775d48757ee0b13a5f3dd669337e655c7e8597a5cb46c0"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.14",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-10-03T15:23:00Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 21192,
+          "digest": "sha256:b17ae7d9334c30f107b9d2694dcc5bac11ac272df7411035490e4b53bef4a8e6"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 534,
+          "digest": "sha256:237d1da6155af7947edb544621b62d8b807a50e91708a734eed3992e6503f1b5"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 20958760,
+          "digest": "sha256:115c4486204dde91b27d472559a4985309b6f533965314fa43dfca088589e31e"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6553760,
+          "digest": "sha256:87244f6d570d612ca22949381485bc2ff61add452d7409dae608266d5f07048e"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.13",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-10-02T15:06:51Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 20511,
+          "digest": "sha256:65daf449e3a2bef666fee479d75897d9e771a9f6f8ede1eb325d30a583c48e8e"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 534,
+          "digest": "sha256:0296f71b05e07f6285a46ad028587dca86ae648eb9e93477d4597a2012d87dc1"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 16670585,
+          "digest": "sha256:3627290b2a055f6c9f13fd02a69d958b777559810ba5ecbd8a160428bd065b14"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6553760,
+          "digest": "sha256:53a0c7b88993f0263dcf007a0f20968431a76d54c16cc27ee86ceb8e8335dc3c"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.12",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-10-02T06:08:22Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 20511,
+          "digest": "sha256:b84cea33f10e54266c8fcf302ecb27840a5eba0ff44ea2cde917fb82b9f1cdba"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 534,
+          "digest": "sha256:048cf38bc9f88dc50566575eddb4f70c258f1e97ebb58228654730f566766a6a"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 16663983,
+          "digest": "sha256:6efd8531036ef9d535bc8e49eb5f390a318289bfc126a24bd05b1833fc3e5395"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6553760,
+          "digest": "sha256:0fc7be58cc23ce1dc491950d39cc2542be542e685dd4687b0562d01165eb2654"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.11",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-10-02T01:21:32Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 20511,
+          "digest": "sha256:868c2e8468d7cf10c9a6cc4ceebd05f5a0632d037685f064a83ea10000e38936"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 534,
+          "digest": "sha256:e9e98f47a4d77836393931d068f7ca2d5e577f38ab5a5ae9081f351c23b6c189"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 16642078,
+          "digest": "sha256:0add3e9bf8f96cd8934d0edf7a7571283903efdb95203f571689173c3a64666d"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6553760,
+          "digest": "sha256:cf4d396c61ffd1cfe00e372af1c284ade3cfa4978ad24a5e49bf0b2e21f6436d"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.10",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-10-02T00:54:59Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 20511,
+          "digest": "sha256:e8a02e2c233472c5da7c537b1b4cc0a351efe261041ac45e9220a1beb17ee13a"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 534,
+          "digest": "sha256:f47f2f1d461d6d6c7ce5f7a8d799f3528675b4fc01fab65d7552cc1829e0ed27"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 16641827,
+          "digest": "sha256:41a0fd7269cfeb0377bd1d341b6d8ae1b23bcdbbb3aefc0c2e58e06048f46710"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6553760,
+          "digest": "sha256:e0cd11072cf5c8b2587c6a338da27a55ab76d13e62b8017a4240e59058721f4c"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.9",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-10-01T15:29:33Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 20510,
+          "digest": "sha256:4cb65f5b1c09d45ec022a8a2f69b3a60bda25a18262fbcec285ee8588c226b5b"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 530,
+          "digest": "sha256:04d308226c80a2587a375ba28f0263a12c7a9af53b708d178776535e5ad80ebe"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 16641875,
+          "digest": "sha256:40f5a235c165ddcea503b897ffc143f7af8bde26534a46e12cc8a805918c7193"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6553760,
+          "digest": "sha256:e83a477a638552135b9ab0742ddfa2fa9eec56c51e9f25d9b93cb1718af47499"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.8",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-10-01T09:15:18Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 20510,
+          "digest": "sha256:d8116133aee1d3b8778d8ace10e5036387813b5f9498b7f9afd3ac7e22ac9ee2"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 530,
+          "digest": "sha256:9140b56982c51c27fb50e2051bbdf73ebb15d60c3e72644cfe99dc031190d1a8"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 16637018,
+          "digest": "sha256:720eb7da3cd5fe4f601eac7a1f9ef8022282446007903286b2b64bd6231a4c6e"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6553760,
+          "digest": "sha256:6904e37ecc1dce8584aa66fe0e6fc08dfb4d58a995ac41a1b2703f6c01611be6"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.7",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-10-01T04:41:46Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 20510,
+          "digest": "sha256:e121a41ec8bab78c1f096e71fb2dbb8cfe48bd2534f6f56377d8283e338a19e0"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 530,
+          "digest": "sha256:5f9d7fdd378bb64483a6a178465b5d32f2d7e44b9d07219ef976b4696aae031e"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 16677887,
+          "digest": "sha256:a05c58a3f22e5353f13e6b4e7a853acaba97a3d2ded2c1fdf3d7e9f5b6b8fb83"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6553760,
+          "digest": "sha256:a5e029d9079c668ff7a9c884b371f6f41dab4c946483867a614ce44a0ad75672"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.6",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-10-01T02:01:20Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 20510,
+          "digest": "sha256:13c7594d916f08b67f24601e9571180dc218b4c124510b25a5371a2f4d8bdf25"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 530,
+          "digest": "sha256:b558bb2447e5a5ff8f0392e5b7ac75677a93707ef988498251ad93aeb22f9bcb"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 16675425,
+          "digest": "sha256:18933ac72bec567fc8ae1c5cdd53a9cf5cf240f049178a221b8092ffe6b91682"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6553760,
+          "digest": "sha256:f9d6e0a91f58325aa9d07f51dad1b449c527ad9a4e5d595fe7b5b8ed914311f5"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.5",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-10-01T01:20:47Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 20510,
+          "digest": "sha256:8eac984fe808581b07e4f4dd8fff8b582730be226f40e33c55436ca0a5adcd83"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 530,
+          "digest": "sha256:572cf72c025d2898fba402b31b43d645681d69409a90ac1311a1a9879cd133f5"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 16640925,
+          "digest": "sha256:7ca1dba3a903dd64f2ce4ee23c7931d075583cbab07c1b12ac1f2bca1d89b23c"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6553760,
+          "digest": "sha256:799e5194bfe7abb428a4e159bd5abbbffa27248c092583f4ee3c52f0ccdbbc7f"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.4",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-09-28T23:26:38Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 20510,
+          "digest": "sha256:eefdad01931107f70298735143a4962817258e82ff7b3e9691dbccbdd322fe1b"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 530,
+          "digest": "sha256:50164e6379d1cc031e0009cee8a3f061d77b109d37fef910073fd1345ba073db"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 16597263,
+          "digest": "sha256:2e23e886fe3544adb05159724e80fd39eb076aa5851e002633816acf8850cdc2"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 6553760,
+          "digest": "sha256:dc65423c86d7985781eee67a4d6d17ffdcf0d861b519ab3c1a790673b787aac3"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.2",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-09-27T16:21:35Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 19547,
+          "digest": "sha256:aae4a19cf620e3a5b4d595f35c09cdb7c982f8f36b5fe6e07d7556ae1dda8f03"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 530,
+          "digest": "sha256:e0a21959876ebd19bf1b08d4324147c9abaca7d345f5e45e61b0ca7a3e29d360"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 15064138,
+          "digest": "sha256:417b715e9cc233a41d6bc557cec3bf602bf668db0c85f10080908718236f99b1"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 5636248,
+          "digest": "sha256:2cc0740c42dec41a450b555dac483ae99da09cf3e0dc29e28b3e6cd0a9ed8550"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.1",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-09-27T15:28:06Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 12292,
+          "digest": "sha256:485aa09848589549cc9711fcf54ca2e8aa4b17e7ad64e9d4fdb21951e911e940"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 530,
+          "digest": "sha256:cb1ed657667dfe89ff806f755829354cb7eb58aa6362e35bbf885b5e54777067"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 15063265,
+          "digest": "sha256:cc744a76e1619293aaa71002898f84c54e56d3d4ec77b910c0418126864184f4"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 5636248,
+          "digest": "sha256:2cc0740c42dec41a450b555dac483ae99da09cf3e0dc29e28b3e6cd0a9ed8550"
+        }
+      ]
+    },
+    {
+      "tag_name": "v0.8.0",
+      "draft": false,
+      "prerelease": true,
+      "published_at": "2026-09-27T13:06:17Z",
+      "assets": [
+        {
+          "name": "bootstrap-oec.sh",
+          "state": "uploaded",
+          "size": 12292,
+          "digest": "sha256:c31f6c7887c824796d968626d646974faa48d3cf09661e6c392e02a9e651482d"
+        },
+        {
+          "name": "release.json",
+          "state": "uploaded",
+          "size": 530,
+          "digest": "sha256:622dd8e0bef245fb22d1ac883212b5676e12909054a23a9594c4c0d2aadd7ea8"
+        },
+        {
+          "name": "ty-gateway-oec-overlay.tar.gz",
+          "state": "uploaded",
+          "size": 15007246,
+          "digest": "sha256:3d148e50fbc56f6edc367bd7f0c0418066d4c16140cbf34afccb1489c6fdeddf"
+        },
+        {
+          "name": "ty-release-fetch-linux-arm64",
+          "state": "uploaded",
+          "size": 5636248,
+          "digest": "sha256:2cc0740c42dec41a450b555dac483ae99da09cf3e0dc29e28b3e6cd0a9ed8550"
+        }
+      ]
+    }
+  ]
+}
