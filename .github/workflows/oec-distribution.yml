@@ -1,0 +1,22 @@
+name: OEC distribution
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/distribution/preflight.py', '.github/workflows/oec-distribution.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check availability of repository publishing settings without using any key
+        env:
+          R2_CONFIGURED: ${{ secrets.TY_R2_ACCESS_KEY_ID != '' && secrets.TY_R2_SECRET_ACCESS_KEY != '' && secrets.TY_R2_ENDPOINT != '' }}
+        run: echo "R2 publisher configured in Actions = $R2_CONFIGURED"
+      - name: Validate existing signed R2 channel heads and payloads
+        run: python3 -I scripts/distribution/preflight.py
