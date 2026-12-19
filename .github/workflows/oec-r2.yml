@@ -1,0 +1,39 @@
+name: Populate OEC release bucket
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Distribution task
+        type: choice
+        required: true
+        default: plan
+        options: [plan, publish, verify]
+  push:
+    branches: [main]
+    paths: ['scripts/distribution/publish_r2.py', '.github/workflows/oec-r2.yml']
+permissions:
+  contents: read
+concurrency: oec-public-distribution
+jobs:
+  copy:
+    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify all published files and plan migration without credentials
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 -I scripts/distribution/publish_r2.py "$RUNNER_TEMP/migrate" --download
+      - if: inputs.operation == 'publish'
+        run: python3 -m pip install 'boto3>=1.36,<2'
+      - if: inputs.operation == 'publish'
+        env:
+          TY_R2_ACCESS_KEY_ID: ${{ secrets.TY_R2_ACCESS_KEY_ID }}
+          TY_R2_SECRET_ACCESS_KEY: ${{ secrets.TY_R2_SECRET_ACCESS_KEY }}
+          TY_R2_ENDPOINT: ${{ secrets.TY_R2_ENDPOINT }}
+        run: python3 -I scripts/distribution/publish_r2.py "$RUNNER_TEMP/migrate" --publish
+      - if: inputs.operation == 'verify'
+        run: python3 -I scripts/distribution/publish_r2.py "$RUNNER_TEMP/migrate" --verify-public
