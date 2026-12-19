@@ -73,5 +73,6 @@ go run ./cmd/ty-release-fetch stage-local -json -channel pilot -public-key "$wor
 staged="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["staged"])' "$work/stage.json")"
 (cd "$staged" && sha256sum --quiet -c SHA256SUMS)
 cmp "$staged/payload/usr/local/bin/ty-dae-switch" firmware/oec/rootfs/usr/local/bin/ty-dae-switch
+cmp "$staged/payload/usr/local/bin/ty-factory-reset" firmware/oec/rootfs/usr/local/bin/ty-factory-reset
 (cd "$out" && sha256sum ./*)
 echo 'Candidate verified. No production signature or tag created.'

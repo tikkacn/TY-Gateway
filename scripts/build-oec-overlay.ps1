@@ -73,6 +73,7 @@ Copy-Payload 'etc\systemd\system\ty-frpc-rescue.service' 'etc\systemd\system\ty-
 Copy-Payload 'usr\local\libexec\ty-gateway-firstboot' 'usr\local\libexec\ty-gateway-firstboot'
 Copy-Payload 'usr\local\libexec\ty-gateway-prepare' 'usr\local\libexec\ty-gateway-prepare'
 Copy-Payload 'usr\local\bin\ty-dae-switch' 'usr\local\bin\ty-dae-switch'
+Copy-Payload 'usr\local\bin\ty-factory-reset' 'usr\local\bin\ty-factory-reset'
 Copy-Payload 'usr\local\libexec\ty-gateway-network' 'usr\local\libexec\ty-gateway-network'
 Copy-Payload 'usr\local\libexec\ty-gateway-dae-preflight' 'usr\local\libexec\ty-gateway-dae-preflight'
 Copy-Payload 'usr\local\libexec\ty_gateway_dae_compat.py' 'usr\local\libexec\ty_gateway_dae_compat.py'

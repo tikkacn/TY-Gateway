@@ -101,6 +101,7 @@ required_files=(
   payload/usr/local/bin/ty-gateway-local
   payload/usr/local/bin/ty-release-fetch
   payload/usr/local/bin/ty-dae-switch
+  payload/usr/local/bin/ty-factory-reset
   payload/usr/local/bin/frpc
   payload/usr/local/libexec/ty-gateway-update
   payload/usr/local/libexec/ty-gateway-update-service
@@ -142,6 +143,7 @@ payload_executables=(
   payload/usr/local/bin/ty-gateway-local
   payload/usr/local/bin/ty-release-fetch
   payload/usr/local/bin/ty-dae-switch
+  payload/usr/local/bin/ty-factory-reset
   payload/usr/local/bin/frpc
   payload/usr/local/libexec/ty-gateway-network
   payload/usr/local/libexec/ty-gateway-update
@@ -237,6 +239,7 @@ declare -a managed_targets=(
   /usr/local/bin/ty-gateway-local
   /usr/local/bin/ty-release-fetch
   /usr/local/bin/ty-dae-switch
+  /usr/local/bin/ty-factory-reset
   /usr/local/bin/frpc
   /usr/local/libexec/ty-gateway-update
   /usr/local/libexec/ty-gateway-update-service
@@ -475,6 +478,7 @@ install -m 0755 "$payload_dir/usr/local/bin/ty-gateway-agent" "$(target /usr/loc
 install -m 0755 "$payload_dir/usr/local/bin/ty-gateway-local" "$(target /usr/local/bin/ty-gateway-local)"
 install -m 0755 "$payload_dir/usr/local/bin/ty-release-fetch" "$(target /usr/local/bin/ty-release-fetch)"
 install -m 0700 "$payload_dir/usr/local/bin/ty-dae-switch" "$(target /usr/local/bin/ty-dae-switch)"
+install -m 0700 "$payload_dir/usr/local/bin/ty-factory-reset" "$(target /usr/local/bin/ty-factory-reset)"
 install -m 0755 "$payload_dir/usr/local/bin/frpc" "$(target /usr/local/bin/frpc)"
 install -m 0755 "$payload_dir/usr/local/libexec/ty-gateway-update" "$(target /usr/local/libexec/ty-gateway-update)"
 install -m 0755 "$payload_dir/usr/local/libexec/ty-gateway-update-service" "$(target /usr/local/libexec/ty-gateway-update-service)"

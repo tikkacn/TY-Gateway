@@ -1,0 +1,456 @@
+#!/usr/bin/python3 -I
+"""TY Gateway 出厂封装。仅供管理员在自己可信的预装机上通过本地终端或局域网 SSH 执行。"""
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import getpass
+import http.client
+import http.cookies
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import warnings
+
+NET = Path("/sys/class/net")
+ETC = Path("/etc/ty-gateway")
+OWNER = 0
+TEMP = Path("/var/tmp")
+LIB = Path("/var/lib")
+AGENT = LIB / "ty-gateway"
+LOCAL = LIB / "ty-gateway-local"
+NETWORK = LIB / "ty-gateway-network"
+UPDATE = LIB / "ty-gateway-update"
+BOOT = LIB / "ty-gateway-bootstrap"
+DAE = Path("/etc/dae")
+RUN = Path("/run")
+SYSTEM = Path("/etc/systemd/system")
+REQUIRED = ("ty-gateway-agent", "ty-gateway-local", "ty-gateway-network",
+            "ty-gateway-dae-helper", "ty-gateway-update-service", "ty-gateway-firstboot")
+OFF = ("ty-gateway-lan", "dae")
+UNITS = tuple(u + ".service" for u in REQUIRED + OFF)
+INITIAL = """include {
+  /etc/dae/ty-gateway/managed.dae
+}
+global {
+}
+"""
+DIRECT = """# Managed by TY Gateway. Initial policy is direct.
+routing {
+  dip(geoip:private, 224.0.0.0/3, 'ff00::/8') -> direct
+  fallback: direct
+}
+"""
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def mac(value):
+    code = re.sub("[:-]", "", value.strip()).upper()
+    require(re.fullmatch("[0-9A-F]{12}", code) and code != "0" * 12
+            and not int(code[:2], 16) & 1, "MAC 无效。")
+    return code
+
+
+def command(*args):
+    return subprocess.run(args, timeout=100, check=True, capture_output=True, text=True,
+                          env={"LC_ALL": "C", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}).stdout.strip()
+
+
+def unit_state(unit):
+    return command("systemctl", "show", "-p", "ActiveState", "--value", unit)
+
+
+def safe_dir(path, *, optional=False, root=True):
+    require(path.resolve() == path and not path.is_symlink(), "拒绝链接目录 " + str(path))
+    if optional and not path.exists():
+        return
+    info = path.stat()
+    require(stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o022 and
+            (not root or info.st_uid == OWNER), "目录权限异常 " + str(path))
+
+
+def read(path, *, root=True):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, encoding="utf-8") as f:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 65536
+                and not info.st_mode & 0o022 and (not root or info.st_uid == OWNER),
+                "拒绝非标准文件 " + str(path))
+        return f.read()
+
+
+def write(path, text):
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def settings(name, allowed):
+    env = {}
+    for line in read(ETC / name).splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, sep, val = line.partition("=")
+        require(sep and key in allowed and key not in env and not val.endswith("\\"),
+                name + " 存在自定义参数，请先人工检查。")
+        env[key] = val
+    return env
+
+
+def network_mac(agent, local):
+    routes = json.loads(command("ip", "-j", "-4", "route", "show", "default"))
+    require(len(routes) == 1, "请仅连接交付用有线网口。")
+    nic = routes[0]["dev"]
+    require(re.fullmatch("[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,14}", nic)
+            and all(value in ("", nic) for value in
+                    (agent.get("TY_AGENT_INTERFACE", ""), local.get("TY_LOCAL_INTERFACE", ""))),
+            "默认网口与 TY 设置不一致。")
+    code = mac((NET / nic / "address").read_text())
+    require(mac(local.get("TY_LOCAL_DEVICE_CODE", code)) == code, "本地设备码与网口不符。")
+    uuid = command("nmcli", "-g", "GENERAL.CON-UUID", "device", "show", nic)
+    require(re.fullmatch("[a-fA-F0-9-]{36}", uuid), "无法识别 NetworkManager 连接。")
+    def field(key):
+        return command("nmcli", "-g", key, "connection", "show", "uuid", uuid)
+    require(field("ipv4.method") == "auto" and field("connection.autoconnect") == "yes"
+            and not field("ipv4.addresses") and field("ipv4.ignore-auto-dns") == "no"
+            and not field("ipv4.dns"), "请先恢复有线网口自动连接、自动获取 IPv4 和 DNS。")
+    return code
+
+
+def paths():
+    return (AGENT, LOCAL, NETWORK, DAE / "ty-gateway", UPDATE / "backups",
+            UPDATE / "offline-candidates")
+
+
+def check_paths():
+    for directory in (ETC, BOOT, UPDATE, DAE):
+        safe_dir(directory, optional=directory == UPDATE)
+    for p in paths():
+        safe_dir(p, optional=p not in (AGENT, LOCAL), root=p not in (AGENT, LOCAL))
+    require(shutil.rmtree.avoids_symlink_attacks, "系统不支持安全的目录清理。")
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        point = Path(line.split()[4])
+        require(not any(p == point or p in point.parents for p in (*paths(), UPDATE, DAE)),
+                "TY 数据目录含挂载点，请先人工检查。")
+    require(not os.path.lexists(UPDATE / "pending.json"), "软件更新待恢复。")
+    require(not os.path.lexists(ETC / "frpc.toml")
+            and unit_state("ty-frpc-rescue.service") in ("inactive", "failed"),
+            "检测到独立救援服务，请先人工处理。")
+    lan = NETWORK / "lan-transaction.json"
+    if os.path.lexists(lan):
+        require(json.loads(read(lan))["pending"] is False, "DHCP/DNS 配置事务未结束。")
+    tx = NETWORK / "transaction.json"
+    if os.path.lexists(tx):
+        require(json.loads(read(tx))["phase"] in ("rolled_back", "idle", "committed"),
+                "网络配置事务未结束。")
+    require(not any(TEMP.glob("ty-gateway-overlay.*")),
+            "发现安装临时备份，请先人工检查。")
+
+
+def preflight():
+    check_paths()
+    require(read(BOOT / "state").strip() == "complete", "仅支持已完成标准预装的设备。")
+    require(read(DAE / "config.dae") == INITIAL, "DAE 主配置已自定义，停止封装。")
+    agent = settings("agent.env", {"TY_CLOUD_URL", "TY_AGENT_STATE_DIR", "TY_AGENT_INTERFACE",
+                                    "TY_AGENT_INTERVAL", "TY_AGENT_CONFIG_EVERY", "TY_AGENT_AUTO_ENROLL"})
+    local = settings("local.env", {"TY_LOCAL_LISTEN_ADDR", "TY_LOCAL_STATE_DIR", "TY_LOCAL_INTERFACE",
+                                    "TY_LOCAL_UPDATE_SOCKET", "TY_LOCAL_DEVICE_CODE",
+                                    "TY_RECOVERY_KEY_ID", "TY_RECOVERY_PUBLIC_KEY"})
+    require(agent.get("TY_AGENT_AUTO_ENROLL") == "1" and agent["TY_AGENT_STATE_DIR"] == str(AGENT)
+            and local["TY_LOCAL_STATE_DIR"] == str(LOCAL), "需要标准状态目录及自动注册设置。")
+    if os.path.lexists(UPDATE / "current.json"):
+        state = json.loads(read(UPDATE / "current.json"))
+        require(state["format_version"] == 1 and state["version"], "升级记录异常。")
+    for unit in REQUIRED:
+        require(command("systemctl", "is-enabled", unit + ".service") == "enabled",
+                "请先恢复开机启动 " + unit)
+    code = network_mac(agent, local)
+    pending = BOOT / "factory.pending"
+    creds = AGENT / "credentials.json"
+    identity = None
+    if os.path.lexists(pending):
+        identity = json.loads(read(pending))
+        require(identity["mac"] == code, "封装中断后网口已变化。")
+    if os.path.lexists(creds):
+        old = json.loads(read(creds, root=False))
+        require(mac(old["mac"]) == mac(old["serial"]) == code
+                and old["server"].rstrip("/") == agent["TY_CLOUD_URL"].rstrip("/")
+                and old["device_secret"], "本机身份与网口或 Cloud 配置不匹配。")
+        actual = {"mac": code, "id": old["device_id"]}
+        require(identity is None or identity == actual, "中断后设备身份已变化。")
+        identity = actual
+    require(identity and re.fullmatch("[0-9a-fA-F]{32}", identity["id"]),
+            "未找到已激活的 TY 身份。")
+    return identity, agent["TY_CLOUD_URL"]
+
+
+def admin_origin(origin, server):
+    origin = origin.strip().removesuffix("/")
+    require(re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin),
+            "请输入可信的 HTTPS 后台根地址，不含路径或账号。")
+    url = urllib.parse.urlsplit(origin)
+    target = urllib.parse.urlsplit(server)
+    require(target.scheme == "https" and url.hostname == target.hostname and url.port != 0,
+            "后台域名须与本机预装 Cloud 一致。")
+    return origin
+
+
+class Admin:
+    def __init__(self, origin):
+        self.origin, self.cookie = origin, None
+
+    def call(self, action, body=None):
+        # HTTPSConnection never follows redirects or uses HTTP_PROXY.
+        conn = http.client.HTTPSConnection(self.origin[8:], timeout=18)
+        try:
+            headers = {"Origin": self.origin, "Content-Type": "application/json"}
+            if self.cookie:
+                headers["Cookie"] = self.cookie
+            conn.request("GET" if body is None else "POST", "/api/v1/admin/" + action,
+                         None if body is None else json.dumps(body).encode(), headers)
+            reply = conn.getresponse()
+            if action == "devices/lookup" and reply.status == 404:
+                return None
+            if action == "logout" and reply.status == 204:
+                return {}
+            require(reply.status == 200, f"Cloud {action} 返回 HTTP {reply.status}，请核对后台。")
+            data = json.loads(reply.read(4 << 20))
+            require(isinstance(data, dict), "Cloud 返回格式异常。")
+            if action == "login":
+                cookie = http.cookies.SimpleCookie(reply.getheader("Set-Cookie", ""))
+                name = "__Host-ty-admin"
+                require(data.get("authenticated") is True and name in cookie and cookie[name]["secure"],
+                        "管理员登录未确认。")
+                self.cookie = cookie[name].OutputString(attrs=[])
+            return data
+        finally:
+            conn.close()
+
+    def logout(self):
+        if self.cookie:
+            try:
+                self.call("logout", {})
+            except Exception:
+                print("请在后台确认管理员会话已退出。", file=sys.stderr)
+            finally:
+                self.cookie = None
+
+
+def unclaimed(record, code):
+    require(mac(record["mac"]) == code and record.get("claim_mode") == "mac"
+            and not record.get("claimed_at") and not record.get("device_id")
+            and dt.datetime.fromisoformat(record["expires_at"].replace("Z", "+00:00"))
+            > dt.datetime.now(dt.timezone.utc), "Cloud 未确认该 MAC 有效且待激活。")
+    return record
+
+
+def lookup(admin, identity):
+    code = identity["mac"]
+    result = admin.call("devices/lookup", {"kind": "serial", "value": code})
+    if result is None:
+        # A timeout can occur after the server commits. A missing device alone
+        # never authorizes a wipe. Confirm the live, unclaimed MAC reservation.
+        rows = [row for row in admin.call("enrollments")["enrollments"] if re.sub("[:-]", "", row["mac"]).upper() == code]
+        require(len(rows) == 1, "后台没有唯一的 MAC 预登记。")
+        return None, unclaimed(rows[0], code)
+    device = result["device"]
+    require(device["id"] == identity["id"] and mac(device["serial"]) == mac(device["mac"]) == code
+            and type(device["config_version"]) is int and device["config_version"] > 0,
+            "云端身份与当前设备不符，禁止反激活。")
+    return device["config_version"], device
+
+
+def authorize(admin, identity, verify):
+    code = identity["mac"]
+    version, record = lookup(admin, identity)
+    if version is None:
+        print("后台已恢复待激活，本次只继续本机清理。")
+    else:
+        require(not (BOOT / "factory.pending").exists(), "中断后发现活跃身份，请人工核查。")
+        print("即将撤销该设备旧身份及云端自定义配置。")
+    print("保留云端备注和方案。订阅预绑定将保留。" if record.get("subscription_id")
+          else "保留云端备注和方案。当前没有订阅预绑定。")
+    print("将清除本地密码、节点、缓存、TY 网络设置和升级备份，关闭代理及局域网服务后关机。")
+    require(mac(input(f"确认交付请输入完整 MAC {code}，其余输入取消 > ")) == code, "已取消。")
+    verify()
+    if version is not None:
+        response = admin.call("devices/deactivate", {"device_id": identity["id"], "mac": code,
+                              "expected_version": version, "confirm": "DEACTIVATE_DEVICE"})
+        require(response.get("ok") is True, "反激活未确认。")
+        unclaimed(response["enrollment"], code)
+    status, reservation = lookup(admin, identity)
+    require(status is None and reservation.get("subscription_id") == record.get("subscription_id"),
+            "待激活状态或预绑定已变化，请核对后台。")
+    return reservation["expires_at"]
+
+
+@contextlib.contextmanager
+def exclusive():
+    UPDATE.mkdir(mode=0o700, exist_ok=True)
+    safe_dir(UPDATE)
+    with contextlib.ExitStack() as stack:
+        for name in (RUN / "ty-gateway-bootstrap.lock", UPDATE / "operation.lock",
+                     RUN / "ty-gateway-dae-switch.lock"):
+            fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            stack.callback(os.close, fd)
+            require(stat.S_ISREG(os.fstat(fd).st_mode), "锁文件异常。")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def guards():
+    # During cleanup, a power loss must leave all services blocked on disk.
+    # A second copy under /run holds them until power is actually removed.
+    for unit in UNITS:
+        for base in (SYSTEM, RUN / "systemd/system"):
+            folder = base / (unit + ".d")
+            safe_dir(folder, optional=True)
+            path = folder / "90-ty-factory.conf"
+            guard = BOOT / "factory.pending" if base == SYSTEM else RUN / "ty-factory.hold"
+            content = f"[Unit]\nConditionPathExists=!{guard}\n"
+            if os.path.lexists(path):
+                require(read(path) == content, "已有同名 systemd 自定义配置。")
+            yield path, content
+
+
+def gate(identity):
+    write(BOOT / "factory.pending", json.dumps(identity))
+    write(RUN / "ty-factory.hold", "sealed\n")
+    for path, content in guards():
+        path.parent.mkdir(mode=0o755, exist_ok=True)
+        write(path, content)
+    os.sync()
+    command("systemctl", "daemon-reload")
+    command("systemctl", "stop", *UNITS)
+    require(all(unit_state(unit) in ("inactive", "failed") for unit in UNITS),
+            "仍有服务运行，尚未清理。")
+    command("systemctl", "disable", *(u + ".service" for u in OFF))
+
+
+def clean():
+    # Keep root-owned package pins, DAE binaries and the installed version.
+    # Old rollback snapshots may contain credentials and must not be restored.
+    for directory in paths():
+        if not directory.exists():
+            continue
+        for child in directory.iterdir():
+            if child.is_symlink() or not child.is_dir():
+                child.unlink()
+            else:
+                shutil.rmtree(child)
+    for pattern in ("job.json", "admin-job-*.json", ".backup-report-*", ".update-state-*"):
+        for record in UPDATE.glob(pattern):
+            record.unlink()
+    current = UPDATE / "current.json"
+    if os.path.lexists(current):
+        state = json.loads(read(current))
+        keep = ("format_version", "channel", "version", "installed_at", "remote_maintenance_protocol")
+        write(current, json.dumps({k: state[k] for k in keep if k in state}) + "\n")
+    # If interrupted here, firstboot also knows how to recreate this marker.
+    marker = AGENT / ".initialized"
+    fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        os.fchown(fd, AGENT.stat().st_uid, AGENT.stat().st_gid)
+    finally:
+        os.close(fd)
+    (DAE / "config.dae.ty-gateway-before").unlink(missing_ok=True)
+    managed = DAE / "ty-gateway"
+    managed.mkdir(mode=0o700, exist_ok=True)
+    write(managed / "managed.dae", DIRECT)
+    command("/usr/bin/dae", "validate", "-c", str(DAE / "config.dae"))
+    for directory in paths():
+        allowed = {AGENT: {marker}, managed: {managed / "managed.dae"}}.get(directory, set())
+        require(not directory.exists() or set(directory.iterdir()) == allowed, "本机清理复核失败。")
+    require(read(managed / "managed.dae") == DIRECT, "直连配置复核失败。")
+
+
+def seal(identity, server):
+    gate(identity)
+    require(preflight() == (identity, server), "停服后本机环境发生变化。")
+    clean()
+    require(all(unit_state(u) in ("inactive", "failed") for u in UNITS),
+            "封装后检测到服务重启。")
+    for unit in OFF:
+        require(command("systemctl", "show", "-p", "UnitFileState", "--value", unit + ".service")
+                in ("disabled", "masked", "static"), "仍有代理或 DHCP 服务开机自启。")
+    os.sync()
+    # Switch to runtime-only conditions. An unsuccessful poweroff must not
+    # cause the device to enroll again in the current boot.
+    for path, _ in guards():
+        if SYSTEM in path.parents:
+            path.unlink()
+    command("systemctl", "daemon-reload")
+    (BOOT / "factory.pending").unlink()
+    os.sync()
+    print("出厂封装完成，正在关机。确认断电后再拔线，下一次联网开机将在客户网络重新激活。", flush=True)
+    command("systemctl", "poweroff")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="只读本机检查，不登录或反激活")
+    parser.add_argument("--admin-url", help="管理员 HTTPS 根地址，默认交互输入")
+    args = parser.parse_args()
+    require(os.geteuid() == 0, "请使用 sudo。")
+    os.umask(0o077)
+    identity, server = preflight()
+    list(guards())
+    print("本机检查通过，MAC", identity["mac"], "，尚未修改设备。")
+    if args.check:
+        return
+    require(sys.stdin.isatty() and sys.stdout.isatty(), "请使用交互终端。")
+    peer = (os.getenv("SSH_CONNECTION") or os.getenv("SSH_CLIENT") or "").split()
+    if peer:
+        require(not ipaddress.ip_address(peer[0]).is_loopback, "请使用直连局域网 SSH，禁止通过 FRP 封装。")
+    print("仅限自己可信的预装设备及局域网直连终端。请确保主路由已提供 DHCP。")
+    origin = admin_origin(args.admin_url or input("输入 Cloud 管理后台 HTTPS 根地址 > "), server)
+    admin = Admin(origin)
+    with warnings.catch_warnings(), exclusive():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        def verify():
+            require(preflight() == (identity, server), "设备状态已变更。")
+            list(guards())
+        try:
+            admin.call("login", {"password": getpass.getpass(f"{origin} 管理员密码（不保存）> ")})
+            expires = authorize(admin, identity, verify)
+        finally:
+            admin.logout()
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        print("Cloud 已确认待激活，到期时间", expires, flush=True)
+        seal(identity, server)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BlockingIOError:
+        sys.exit("安装、升级或 DAE 操作进行中，请稍后重试。")
+    except (EOFError, KeyboardInterrupt):
+        sys.exit("操作中断，请核对后台状态。")
+    except RuntimeError as error:
+        sys.exit(str(error) + " 未完成封装，请勿交付。")
+    except Exception as error:
+        # Never echo server responses, credential fields or process output.
+        if not (BOOT / "factory.pending").exists() and (RUN / "ty-factory.hold").exists():
+            sys.exit("本机已清理，关机请求未确认。请手动关机。")
+        sys.exit(f"封装未完成（{type(error).__name__}）。请勿交付，核对后台并在本机重试。")

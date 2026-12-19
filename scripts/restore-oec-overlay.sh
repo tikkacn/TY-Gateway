@@ -45,6 +45,7 @@ software_paths=(
   /usr/local/bin/ty-gateway-local
   /usr/local/bin/ty-release-fetch
   /usr/local/bin/ty-dae-switch
+  /usr/local/bin/ty-factory-reset
   /usr/local/bin/frpc
   /usr/local/libexec/ty-gateway-update
   /usr/local/libexec/ty-gateway-update-service

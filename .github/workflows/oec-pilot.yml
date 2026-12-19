@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/oec-pilot.yml'
       - 'scripts/build-oec-pilot.sh'
+      - 'firmware/oec/rootfs/usr/local/bin/ty-factory-reset'
+      - 'scripts/test_factory_reset.py'
       - 'scripts/publish-oec-pilot.py'
   workflow_dispatch:
 permissions:
@@ -21,7 +23,7 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py'
           bash scripts/test-install-oec-overlay.sh
-          go test ./cmd/dae-config-helper ./cmd/gateway-agent ./cmd/ty-release-fetch ./cmd/ty-release-manifest ./internal/release
+          go test ./cmd/dae-config-helper ./cmd/gateway-agent ./cmd/ty-release-fetch ./cmd/ty-release-manifest ./internal/release ./internal/httpapi ./internal/store
       - name: Build and verify the candidate with a temporary test signature
         run: bash scripts/build-oec-pilot.sh "$RUNNER_TEMP/candidate"
       - name: Exercise native ARM64 DAE validation and offline switching
