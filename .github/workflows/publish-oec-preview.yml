@@ -7,7 +7,7 @@ permissions: {}
 concurrency: oec-1-0-1-preview
 jobs:
   publish:
-    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main' && github.event.before == '647e9dc59aadba2aa5e1348fb53ca64c35d50483'
+    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main' && github.event.before == '0d56d5f621fbaef7d616abaad0b89409c8d31a97'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -39,27 +39,12 @@ jobs:
           digest, require, TAG = pilot["digest"], pilot["require"], pilot["TAG"]
           TITLE, ASSETS = pilot["TITLE"], pilot["ASSETS"]
           RID = "releases/486425542"
-          OLD = "fa4a3de3d720de543dbe448702f1be31fe0d753a"
           NEW = "20cfbdc26a37ecc0edc5e0400ddf085d164ca89e"
           PINS = {
-              OLD: (17119358897, "18da7e11b07c62a65a460b8a10acd8044a7e5da18cf4bf6cdc4f31537a21ee2b",
-                    "R/9UVxyJKJmlwAopjhgkF/LXLs9Sv7TS7dLrKtDauAhH6P64UIJZcu9dM0g4pWHvxOsam2tM8Ky3TO9cQXKEDA==",
-                    "8f1ac6133f655e7aac3bdcfb48ad5bb9cf36f3122ba3793b7f8cf0ba7eb04b9f"),
               NEW: (17285250280, "324389069f4cc70601ed7104866598ef867c8d47ceaaaf71b42d4e20a2254108",
                     "dMOsbvHE+GHmTlg/ekwEebMFRdM0zrBmhzKWmYiR+xuznGCE6rvMwm7uMUCC1ShcMTMxin5YFWKI2wcGyMguCQ==",
                     "9c76162fb0d5c3332eb60cf073e5e25503188d2502333069003014725b6eb813"),
           }
-          BODY = """仅供已登记设备试用。包含管理员手动出厂封装，默认 DAE 2.1.3，可选 2.1.1，支持离线切换。
-
-          本次为同版本重新签名的 Preview。请整套重新下载，不要混用旧文件。正式版与已部署设备保持原样。
-
-          - 预装脚本 SHA-256 `00ca7c32afc59c1477c05bc23618f7376d6f70355676c0c2b2b0d4fd866c9079`
-          - 交付前先在可信预装机上运行 `sudo ty-factory-reset --check`。实际封装会撤销云端旧身份、清理本机并关机。请先核对保留的订阅预绑定。
-          - [预装、交付与旧设备单独补装命令](https://github.com/tikkacn/TY-Gateway/blob/v1.0.1/docs/OEC-DAE-PILOT.md)
-
-          已通过 ARM64 构建和模拟测试。OEC 实机交付、重连、代理和救援通道仍需验证。"""
-
-
           def verify(directory):
               subprocess.run(["go", "run", "./cmd/ty-release-manifest", "verify", "-bundle",
                               directory / "release.json", "-public-key", "keys/ty-release-public.pem",
@@ -98,83 +83,6 @@ jobs:
               return ref["object"]["sha"]
 
 
-          def checked(gh, draft, expected=None):
-              release = gh.api(RID)
-              require(release["name"] == TITLE and release["tag_name"] == TAG
-                      and release["prerelease"] and not release.get("immutable") and release["draft"] == draft,
-                      "Preview state changed")
-              names = [a["name"] for a in release["assets"]]
-              require(len(names) == len(set(names)) and set(names) <= ASSETS, "Unexpected assets")
-              if expected is not None:
-                  require({a["name"]: a.get("digest") for a in release["assets"]} == expected,
-                          "Asset set mismatch")
-              return release
-
-
-          def edit(gh, draft, **params):
-              gh.api(RID, dict(params, draft=draft, prerelease=True, make_latest="false"), "PATCH")
-
-
-          def switch(gh, root, hashes, target, body):
-              other = OLD if target == NEW else NEW
-              check = checked(gh, True)
-              src = tag(gh)
-              desired = target
-              if target == NEW and os.environ.get("GITHUB_SHA"):
-                  # Actions can tag the triggering commit. The only change since the
-                  # signed source revision must be this one-shot publishing workflow.
-                  revision = os.environ["GITHUB_SHA"]
-                  head = gh.api("commits/" + revision)
-                  parent = gh.api("commits/" + head["parents"][0]["sha"])
-                  require(parent["parents"][0]["sha"] == NEW and all(
-                      [f["filename"] for f in c["files"]] == [".github/workflows/publish-oec-preview.yml"]
-                      for c in (head, parent)), "Code changed since signed build")
-                  desired = revision
-              require(src in (other, target, os.getenv("GITHUB_SHA")), "Foreign tag, refusing to move it")
-              if src != desired:
-                  print("Updating Preview tag", src, desired, flush=True)
-                  gh.api("git/refs/tags/" + TAG, {"sha": desired, "force": True}, "PATCH")
-              require(tag(gh) == desired, "Preview tag mismatch")
-              assets = {a["name"]: a for a in check["assets"]}
-              for name, value in sorted(hashes[target].items()):
-                  asset = assets.get(name)
-                  if asset and asset.get("digest") == value:
-                      continue
-                  if asset:
-                      require(asset.get("digest") == hashes[other][name] or asset.get("state") == "starter",
-                              "Refusing to overwrite an unrelated asset")
-                      with gh.request("releases/assets/" + str(asset["id"]), method="DELETE") as response:
-                          require(response.status == 204, "Cannot withdraw old Preview asset")
-                  with gh.request(RID + "/assets?name=" + name, (root / target / name).read_bytes(),
-                                  upload=True) as response:
-                      require(json.load(response).get("digest") == value, "Asset upload mismatch")
-              checked(gh, True, hashes[target])
-              require(tag(gh) == desired, "Preview tag moved during upload")
-              print("Publishing verified Preview", desired, flush=True)
-              if target == NEW:
-                  edit(gh, True, target_commitish=desired)
-              edit(gh, False, body=body, name=TITLE)
-              checked(gh, False, hashes[target])
-
-
-          def replace(gh, root, hashes):
-              stable(gh)
-              previous = checked(gh, True, hashes[OLD])
-              require(tag(gh) == OLD and previous["target_commitish"] == OLD, "Unexpected old Preview")
-              # Both exact builds, including the rollback copy, have passed the real
-              # signature check before the public release is taken out of circulation.
-              try:
-                  switch(gh, root, hashes, NEW, BODY)
-              except Exception as exc:
-                  print("Preview replacement stopped", str(exc), getattr(exc, "url", ""), flush=True)
-                  if gh.api(RID)["draft"]:
-                      print("Restoring the verified original Preview")
-                      switch(gh, root, hashes, OLD, previous["body"])
-                  raise
-              stable(gh)
-              require(tag(gh) == os.getenv("GITHUB_SHA", NEW), "Public Preview tag mismatch")
-
-
           def public_readback(directory, expected):
               directory.mkdir()
               for name, value in sorted(expected.items()):
@@ -195,12 +103,32 @@ jobs:
 
           def main():
               gh = pilot["GitHub"](os.environ.pop("GH_TOKEN"))
+              temporary = "untagged-410c603f533266e9d461"
+              source = "0d56d5f621fbaef7d616abaad0b89409c8d31a97"
               with tempfile.TemporaryDirectory() as tmp:
                   root = Path(tmp)
-                  hashes = {rev: prepare(gh, root / rev, rev) for rev in (NEW, OLD)}
-                  replace(gh, root, hashes)
-                  public_readback(root / "public", hashes[NEW])
-                  print("Confirmed v1.0.1 Preview only. v1.0.0 remains Latest.")
+                  expected = prepare(gh, root / NEW, NEW)
+                  stable(gh)
+                  def reviewed():
+                      release = gh.api(RID)
+                      require(release["name"] == TITLE and release["prerelease"] and not release["draft"]
+                              and release["target_commitish"] == source and tag(gh) == source
+                              and {a["name"]: a["digest"] for a in release["assets"]} == expected,
+                              "Unexpected Preview release or tag")
+                      return release["tag_name"]
+                  require(reviewed() in (temporary, TAG), "Unexpected release ref")
+                  if reviewed() == temporary:
+                      gh.api(RID, {"tag_name": TAG, "name": TITLE, "prerelease": True, "make_latest": "false"}, "PATCH")
+                  require(reviewed() == TAG and gh.api("releases/tags/" + TAG)["id"] == 486425542,
+                          "Public Preview mismatch")
+                  stable(gh)
+                  public_readback(root / "public", expected)
+                  refs = gh.api("git/matching-refs/tags/" + temporary)
+                  if any(r["ref"] == "refs/tags/" + temporary and r["object"]["sha"] == source for r in refs):
+                      require(reviewed() == TAG, "Unexpected release ref")
+                      with gh.request("git/refs/tags/" + temporary, method="DELETE") as response:
+                          require(response.status == 204, "Temporary ref cleanup failed")
+                  print("Confirmed v1.0.1 Preview and all six public assets. v1.0.0 remains Latest.")
 
 
           if __name__ == "__main__":
