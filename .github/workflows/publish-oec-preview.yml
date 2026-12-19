@@ -7,7 +7,7 @@ permissions: {}
 concurrency: oec-1-0-1-preview
 jobs:
   publish:
-    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main' && github.event.before == '20cfbdc26a37ecc0edc5e0400ddf085d164ca89e'
+    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main' && github.event.before == '647e9dc59aadba2aa5e1348fb53ca64c35d50483'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -119,10 +119,22 @@ jobs:
               other = OLD if target == NEW else NEW
               check = checked(gh, True)
               src = tag(gh)
-              require(src in (other, target), "Foreign tag, refusing to move it")
-              if src != target:
-                  gh.api("git/refs/tags/" + TAG, {"sha": target, "force": True}, "PATCH")
-              require(tag(gh) == target, "Preview tag mismatch")
+              desired = target
+              if target == NEW and os.environ.get("GITHUB_SHA"):
+                  # Actions can tag the triggering commit. The only change since the
+                  # signed source revision must be this one-shot publishing workflow.
+                  revision = os.environ["GITHUB_SHA"]
+                  head = gh.api("commits/" + revision)
+                  parent = gh.api("commits/" + head["parents"][0]["sha"])
+                  require(parent["parents"][0]["sha"] == NEW and all(
+                      [f["filename"] for f in c["files"]] == [".github/workflows/publish-oec-preview.yml"]
+                      for c in (head, parent)), "Code changed since signed build")
+                  desired = revision
+              require(src in (other, target, os.getenv("GITHUB_SHA")), "Foreign tag, refusing to move it")
+              if src != desired:
+                  print("Updating Preview tag", src, desired, flush=True)
+                  gh.api("git/refs/tags/" + TAG, {"sha": desired, "force": True}, "PATCH")
+              require(tag(gh) == desired, "Preview tag mismatch")
               assets = {a["name"]: a for a in check["assets"]}
               for name, value in sorted(hashes[target].items()):
                   asset = assets.get(name)
@@ -137,28 +149,30 @@ jobs:
                                   upload=True) as response:
                       require(json.load(response).get("digest") == value, "Asset upload mismatch")
               checked(gh, True, hashes[target])
-              require(tag(gh) == target, "Preview tag moved during upload")
-              edit(gh, False, target_commitish=target, body=body, name=TITLE)
+              require(tag(gh) == desired, "Preview tag moved during upload")
+              print("Publishing verified Preview", desired, flush=True)
+              if target == NEW:
+                  edit(gh, True, target_commitish=desired)
+              edit(gh, False, body=body, name=TITLE)
               checked(gh, False, hashes[target])
 
 
           def replace(gh, root, hashes):
               stable(gh)
-              previous = checked(gh, False, hashes[OLD])
+              previous = checked(gh, True, hashes[OLD])
               require(tag(gh) == OLD and previous["target_commitish"] == OLD, "Unexpected old Preview")
               # Both exact builds, including the rollback copy, have passed the real
               # signature check before the public release is taken out of circulation.
               try:
-                  edit(gh, True)
-                  checked(gh, True, hashes[OLD])
                   switch(gh, root, hashes, NEW, BODY)
-              except Exception:
+              except Exception as exc:
+                  print("Preview replacement stopped", str(exc), getattr(exc, "url", ""), flush=True)
                   if gh.api(RID)["draft"]:
                       print("Restoring the verified original Preview")
                       switch(gh, root, hashes, OLD, previous["body"])
                   raise
               stable(gh)
-              require(tag(gh) == NEW, "Public Preview tag mismatch")
+              require(tag(gh) == os.getenv("GITHUB_SHA", NEW), "Public Preview tag mismatch")
 
 
           def public_readback(directory, expected):
