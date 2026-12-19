@@ -1,4 +1,4 @@
-name: Publish signed OEC 1.0.1 Preview
+name: Replace signed OEC 1.0.1 Preview
 on:
   push:
     branches: [main]
@@ -7,63 +7,191 @@ permissions: {}
 concurrency: oec-1-0-1-preview
 jobs:
   publish:
-    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main' && github.event.before == 'fa4a3de3d720de543dbe448702f1be31fe0d753a'
+    if: github.repository == 'tikkacn/TY-Gateway' && github.ref == 'refs/heads/main' && github.event.before == '20cfbdc26a37ecc0edc5e0400ddf085d164ca89e'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 20
     permissions:
       actions: read
       contents: write
-    env:
-      REVISION: fa4a3de3d720de543dbe448702f1be31fe0d753a
-      ZIP_HASH: 18da7e11b07c62a65a460b8a10acd8044a7e5da18cf4bf6cdc4f31537a21ee2b
-      # Public detached signature over the exact candidate manifest.
-      SIGNATURE: 'R/9UVxyJKJmlwAopjhgkF/LXLs9Sv7TS7dLrKtDauAhH6P64UIJZcu9dM0g4pWHvxOsam2tM8Ky3TO9cQXKEDA=='
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ env.REVISION }}
+          ref: 20cfbdc26a37ecc0edc5e0400ddf085d164ca89e
           persist-credentials: false
-      - name: Verify original candidate and publish the signed prerelease
+      - name: Verify both signed builds, replace only the Preview and recheck its downloads
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 -I - <<'PY'
-          import argparse, base64, json, os, pathlib, runpy, subprocess, tempfile
-          release = runpy.run_path("scripts/publish-oec-pilot.py")
-          args = argparse.Namespace(artifact=17119358897, sha256=os.environ["ZIP_HASH"],
-                                    commit=os.environ["REVISION"])
-          gh = release["GitHub"](os.environ.pop("GH_TOKEN"))
-          with tempfile.TemporaryDirectory() as tmp:
-              d = pathlib.Path(tmp)
-              archive = d / "candidate.zip"
-              gh.download(args, archive)
-              release["unpack"](archive, d, args.sha256, args.commit)
-              manifest = (d / "manifest.json").read_bytes()
-              signature = base64.b64decode(os.environ["SIGNATURE"], validate=True)
-              if len(signature) != 64:
-                  raise SystemExit("Invalid signature length")
+          """One-time replacement for the signed factory handoff Preview only."""
+          import argparse
+          import base64
+          import json
+          import os
+          from pathlib import Path
+          import runpy
+          import subprocess
+          import tempfile
+          import time
+          import urllib.error
+
+          pilot = runpy.run_path("scripts/publish-oec-pilot.py")
+          digest, require, TAG = pilot["digest"], pilot["require"], pilot["TAG"]
+          TITLE, ASSETS = pilot["TITLE"], pilot["ASSETS"]
+          RID = "releases/486425542"
+          OLD = "fa4a3de3d720de543dbe448702f1be31fe0d753a"
+          NEW = "20cfbdc26a37ecc0edc5e0400ddf085d164ca89e"
+          PINS = {
+              OLD: (17119358897, "18da7e11b07c62a65a460b8a10acd8044a7e5da18cf4bf6cdc4f31537a21ee2b",
+                    "R/9UVxyJKJmlwAopjhgkF/LXLs9Sv7TS7dLrKtDauAhH6P64UIJZcu9dM0g4pWHvxOsam2tM8Ky3TO9cQXKEDA==",
+                    "8f1ac6133f655e7aac3bdcfb48ad5bb9cf36f3122ba3793b7f8cf0ba7eb04b9f"),
+              NEW: (17285250280, "324389069f4cc70601ed7104866598ef867c8d47ceaaaf71b42d4e20a2254108",
+                    "dMOsbvHE+GHmTlg/ekwEebMFRdM0zrBmhzKWmYiR+xuznGCE6rvMwm7uMUCC1ShcMTMxin5YFWKI2wcGyMguCQ==",
+                    "9c76162fb0d5c3332eb60cf073e5e25503188d2502333069003014725b6eb813"),
+          }
+          BODY = """仅供已登记设备试用。包含管理员手动出厂封装，默认 DAE 2.1.3，可选 2.1.1，支持离线切换。
+
+          本次为同版本重新签名的 Preview。请整套重新下载，不要混用旧文件。正式版与已部署设备保持原样。
+
+          - 预装脚本 SHA-256 `00ca7c32afc59c1477c05bc23618f7376d6f70355676c0c2b2b0d4fd866c9079`
+          - 交付前先在可信预装机上运行 `sudo ty-factory-reset --check`。实际封装会撤销云端旧身份、清理本机并关机。请先核对保留的订阅预绑定。
+          - [预装、交付与旧设备单独补装命令](https://github.com/tikkacn/TY-Gateway/blob/v1.0.1/docs/OEC-DAE-PILOT.md)
+
+          已通过 ARM64 构建和模拟测试。OEC 实机交付、重连、代理和救援通道仍需验证。"""
+
+
+          def verify(directory):
+              subprocess.run(["go", "run", "./cmd/ty-release-manifest", "verify", "-bundle",
+                              directory / "release.json", "-public-key", "keys/ty-release-public.pem",
+                              "-artifact", directory / pilot["OVERLAY"]], check=True)
+
+
+          def prepare(gh, directory, revision):
+              directory.mkdir()
+              artifact, sha, signature, pin = PINS[revision]
+              zipfile = directory / "candidate.zip"
+              gh.download(argparse.Namespace(artifact=artifact, sha256=sha, commit=revision), zipfile)
+              pilot["unpack"](zipfile, directory, sha, revision)
+              manifest = (directory / "manifest.json").read_bytes()
               envelope = {"format_version": 1, "manifest": base64.b64encode(manifest).decode(),
-                          "signature": base64.b64encode(signature).decode()}
-              bundle = d / "release.json"
+                          "signature": signature}
+              bundle = directory / "release.json"
               bundle.write_text(json.dumps(envelope, separators=(",", ":")) + "\n")
-              subprocess.run(["go", "run", "./cmd/ty-release-manifest", "verify",
-                              "-bundle", bundle, "-public-key", "keys/ty-release-public.pem",
-                              "-artifact", d / release["OVERLAY"]], check=True)
-              if gh.api("releases/latest")["tag_name"] != "v1.0.0":
-                  raise SystemExit("Stable release moved. Inspect before publication.")
-              if release["digest"](bundle) != "8f1ac6133f655e7aac3bdcfb48ad5bb9cf36f3122ba3793b7f8cf0ba7eb04b9f":
-                  raise SystemExit("Signed release envelope differs from the reviewed copy")
-              gh.publish(d, args.commit)
-              # Download each public asset without credentials and compare it
-              # with the verified local file. No change to either update index.
-              for name in sorted(release["ASSETS"]):
-                  public = d / ("public-" + name)
-                  subprocess.run(["curl", "--proto", "=https", "--proto-redir", "=https",
-                                  "-fsSL", "--max-time", "100", "--retry", "4",
-                                  "--retry-all-errors", "--retry-delay", "4",
-                                  "https://github.com/tikkacn/TY-Gateway/releases/download/v1.0.1/" + name,
-                                  "-o", public], check=True)
-                  if release["digest"](public) != release["digest"](d / name):
-                      raise SystemExit("Public download mismatch for " + name)
-                  print("Public download verified", name, release["digest"](public))
+              require(digest(bundle) == pin, "Unexpected signed envelope")
+              verify(directory)
+              return {name: "sha256:" + digest(directory / name) for name in ASSETS}
+
+
+          def stable(gh):
+              latest = gh.api("releases/latest")
+              require(latest["tag_name"] == "v1.0.0" and latest["id"] == 402626625
+                      and not latest["prerelease"] and not latest["draft"]
+                      and gh.api("git/ref/tags/v1.0.0")["object"]["sha"] == "5e0e7a544b907851a84ac0c3bfbbc394f12ddf5d"
+                      and gh.api("git/ref/heads/release-index")["object"]["sha"] ==
+                      "a876e959a4a03692b10f311756e6a86ca9a023a5", "Stable or channel changed, stopping")
+
+
+          def tag(gh):
+              ref = gh.api("git/ref/tags/" + TAG)
+              require(ref["ref"] == "refs/tags/v1.0.1" and ref["object"]["type"] == "commit",
+                      "Unexpected tag type")
+              return ref["object"]["sha"]
+
+
+          def checked(gh, draft, expected=None):
+              release = gh.api(RID)
+              require(release["name"] == TITLE and release["tag_name"] == TAG
+                      and release["prerelease"] and not release.get("immutable") and release["draft"] == draft,
+                      "Preview state changed")
+              names = [a["name"] for a in release["assets"]]
+              require(len(names) == len(set(names)) and set(names) <= ASSETS, "Unexpected assets")
+              if expected is not None:
+                  require({a["name"]: a.get("digest") for a in release["assets"]} == expected,
+                          "Asset set mismatch")
+              return release
+
+
+          def edit(gh, draft, **params):
+              gh.api(RID, dict(params, draft=draft, prerelease=True, make_latest="false"), "PATCH")
+
+
+          def switch(gh, root, hashes, target, body):
+              other = OLD if target == NEW else NEW
+              check = checked(gh, True)
+              src = tag(gh)
+              require(src in (other, target), "Foreign tag, refusing to move it")
+              if src != target:
+                  gh.api("git/refs/tags/" + TAG, {"sha": target, "force": True}, "PATCH")
+              require(tag(gh) == target, "Preview tag mismatch")
+              assets = {a["name"]: a for a in check["assets"]}
+              for name, value in sorted(hashes[target].items()):
+                  asset = assets.get(name)
+                  if asset and asset.get("digest") == value:
+                      continue
+                  if asset:
+                      require(asset.get("digest") == hashes[other][name] or asset.get("state") == "starter",
+                              "Refusing to overwrite an unrelated asset")
+                      with gh.request("releases/assets/" + str(asset["id"]), method="DELETE") as response:
+                          require(response.status == 204, "Cannot withdraw old Preview asset")
+                  with gh.request(RID + "/assets?name=" + name, (root / target / name).read_bytes(),
+                                  upload=True) as response:
+                      require(json.load(response).get("digest") == value, "Asset upload mismatch")
+              checked(gh, True, hashes[target])
+              require(tag(gh) == target, "Preview tag moved during upload")
+              edit(gh, False, target_commitish=target, body=body, name=TITLE)
+              checked(gh, False, hashes[target])
+
+
+          def replace(gh, root, hashes):
+              stable(gh)
+              previous = checked(gh, False, hashes[OLD])
+              require(tag(gh) == OLD and previous["target_commitish"] == OLD, "Unexpected old Preview")
+              # Both exact builds, including the rollback copy, have passed the real
+              # signature check before the public release is taken out of circulation.
+              try:
+                  edit(gh, True)
+                  checked(gh, True, hashes[OLD])
+                  switch(gh, root, hashes, NEW, BODY)
+              except Exception:
+                  if gh.api(RID)["draft"]:
+                      print("Restoring the verified original Preview")
+                      switch(gh, root, hashes, OLD, previous["body"])
+                  raise
+              stable(gh)
+              require(tag(gh) == NEW, "Public Preview tag mismatch")
+
+
+          def public_readback(directory, expected):
+              directory.mkdir()
+              for name, value in sorted(expected.items()):
+                  url = f"https://github.com/{pilot['REPO']}/releases/download/{TAG}/{name}"
+                  dest = directory / name
+                  for attempt in range(8):
+                      result = subprocess.run(["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                                               "--max-time", "90", "-o", dest,
+                                               url if attempt == 0 else url + "?revision=" + NEW + "-" + str(attempt)])
+                      if result.returncode == 0 and "sha256:" + digest(dest) == value:
+                          print("Public download verified", name, value, flush=True)
+                          break
+                      time.sleep(4)
+                  else:
+                      raise ValueError("Public download mismatch: " + name)
+              verify(directory)
+
+
+          def main():
+              gh = pilot["GitHub"](os.environ.pop("GH_TOKEN"))
+              with tempfile.TemporaryDirectory() as tmp:
+                  root = Path(tmp)
+                  hashes = {rev: prepare(gh, root / rev, rev) for rev in (NEW, OLD)}
+                  replace(gh, root, hashes)
+                  public_readback(root / "public", hashes[NEW])
+                  print("Confirmed v1.0.1 Preview only. v1.0.0 remains Latest.")
+
+
+          if __name__ == "__main__":
+              try:
+                  main()
+              except urllib.error.HTTPError as error:
+                  raise SystemExit(f"GitHub HTTP {error.code}: {error.read(500).decode(errors='replace')}")
           PY
